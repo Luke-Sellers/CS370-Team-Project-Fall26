@@ -170,3 +170,17 @@ test-mlx90614: $(BUILD)/test_mlx90614
 memcheck: memcheck-mlx90614
 memcheck-mlx90614: $(BUILD)/test_mlx90614
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_mlx90614
+
+.PHONY: test-bme280 memcheck-bme280
+
+$(BUILD)/test_bme280: tests/test_bme280.c tests/i2c_stub.c src/capture/bme280.c $(CAPTURE_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ tests/test_bme280.c tests/i2c_stub.c src/capture/bme280.c
+
+test: test-bme280
+test-bme280: $(BUILD)/test_bme280
+	./$(BUILD)/test_bme280
+
+memcheck: memcheck-bme280
+memcheck-bme280: $(BUILD)/test_bme280
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_bme280
