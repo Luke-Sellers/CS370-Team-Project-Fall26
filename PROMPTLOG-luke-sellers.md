@@ -127,4 +127,87 @@ Plan 3 (Claude Code):
 
 **Outcome.** Saved to docs/store-plan.md.
 
+## Episode 4 -- 12/8 -- Sensor readout plan
+
+**Context.** The BME280 and MLX90614 readouts in src/capture still returned ENOSYS, so nothing could run on the actual sensors. Ricky asked me to take the readouts and the analysis. I don't have the Pi, so I could only do the parts that don't need hardware.
+
+**What I asked.** Plan mode, no edits. I told it this was my session and to edit bme280.c or mlx90614.c. I asked it to read CLAUDE.md, record.h, src/capture and the tests, then plan its implementation of init and read for both sensors, the compensation and checksum math as pure functions, hand computed test values with a named independent source for each, failure modes, and which datasheet sections it was relying on and was unsure about.
+
+**What came back.** A six-part plan. P1: register sequences, P2: pure functions, P3: test vectors B1-B8 and M1-M5, P4: a failure-mode table, and P5: a list of things it was unsure of (clock stretching on the Pi, PWM mode at power-up, the MLX start-up time). It also said its datasheet section numbers were from memory.
+
+**My judgment.** Before approving I had the test numbers rechecked in a separate Claude code session, using Python written from the datasheet's double-precision formulas and not from the C code. They all matched (temperatures 2508, -786, 5011; humidities 5588, 8907, 5179, 8259; CRC check 0xF4; PECs 0x30 and 0xC9). I changed three things. 1. Commit under prefix M5 not M3. 2. reprint the failure mode table to confirm. 3. Hold off on the speed bus check in P2 before I confirm the pi path. 
+
+**Evidence.** ┌────────────────┬──────────┬───────────────────────┬────────────────────┐
+  │    Failure     │ Detected │         errno         │       Action       │
+  │                │    by    │                       │                    │
+  ├────────────────┼──────────┼───────────────────────┼────────────────────┤
+  │ NACK           │          │ ENXIO/EREMOTEIO (from │ No retry in the    │
+  │ (unplugged or  │ ioctl    │  the kernel, passed   │ driver; capture    │
+  │ wrong address) │ fails    │ through)              │ re-runs init on    │
+  │                │          │                       │ the next sample    │
+  ├────────────────┼──────────┼───────────────────────┼────────────────────┤
+  │ Bus timeout    │ ioctl    │ ETIMEDOUT             │ Same               │
+  │                │ fails    │                       │                    │
+  ├────────────────┼──────────┼───────────────────────┼────────────────────┤
+  │ Bad PEC (MLX) │ CRC mismatch │ EBADMSG              │  fails again,     │
+  │               │              │                      │ READ_ERR          │
+  Action: Retry once; if it fails again, READ_ERR
+  ────────────────────────────────────────              
+  Failure: MLX error flag (bit 15)                      
+  Detected by: Data word
+  errno: EIO
+  Action: READ_ERR, no retry     
+  ────────────────────────────────────────
+  Failure: Value out of range
+  Detected by: Pure function     
+  errno: ERANGE
+  Action: READ_ERR
+  ────────────────────────────────────────              
+  Failure: BME measuring stuck   
+  Detected by: Poll timeout      
+  errno: ETIMEDOUT
+  Action: READ_ERR
+  ────────────────────────────────────────
+  Failure: BME lost power (config reset)
+  Detected by: adc_H == 0x8000 or adc_T == 0x80000
+  errno: ENODATA
+  Action: READ_ERR; re-init restores it
+  ────────────────────────────────────────
+  Failure: Calibration all 0x00 or 0xFF 
+  Detected by: parse_calib
+  errno: EIO
+  Action: Init fails; stays degraded and keeps retrying
+  ────────────────────────────────────────
+  Failure: BMP280 swapped in
+  Detected by: Chip ID 0x58
+  errno: ENODEV
+  Action: Same, with the existing message
+  ────────────────────────────────────────
+  Failure: Stuck bus
+  Detected by: Every transfer times out, in both processes
+  errno: ETIMEDOUT
+  Action: Degrade and log; no recovery attempt from user space
+
+  reprinted confirmed table above
+
+**Outcome.** Approved with the changes.
+
+## Episode 5 -- 12/8 -- Test first and break code on purpose
+
+**Context.** Wanted proof that the new tests could actually fail sinc ethe fault tests were written after the drivers.
+
+**What I asked.** Follow the plan
+
+**What came back.** For the MLX tests it wrote stubs that compile but return wrong values, ran the tests and showed them failing, then implemented. For the fault tests, which passed first time, it broke the drivers four ways in a throwaway copy (no PEC retry, wrong register write order, writing a result before checking it, a status poll that never gives up).
+
+**My judgment.** Agent proposed the mutation checks. All four mutants were caught though. One printed nothing at first, which meant the build had failed, and it fixed that and re-ran. It also noticed make asan doesn't fail on undefined behaviour (no -fno-sanitize-recover), but left it alone because the Makefile is shared.
+
+**Evidence.** FAIL tests/test_mlx90614.c:46: mlx90614_pec(check, 9) == 0xF4
+FAIL tests/test_mlx90614.c:52: decode(0x5a, 0x07, d2 3a 30) = -38/-999999, want 0/2801
+...
+As expected, 14 checks fail.
+
+**Outcome.** Five commits on luke/readouts, 8c7efae to 483e4c0. make, make test, make asan and make memcheck all passed (in a Debian arm64 container, gcc 12). Nothing has run on a real Pi yet
+
+
 ---
