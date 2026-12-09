@@ -155,3 +155,24 @@ memcheck-stored: $(BUILD)/test_stored $(BUILD)/store $(BUILD)/capture
 	./$(BUILD)/capture --sensor bme280 --fake --binary --interval-ms 1 --count 50 2>/dev/null | \
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/store --sensor bme280 --dir $$d; \
 	rc=$$?; rm -rf $$d; exit $$rc
+
+# --- analysis (src/analysis); see docs/analysis-plan.md ---
+ANALYSIS_HDR := include/record.h $(wildcard src/analysis/*.h)
+
+.PHONY: test-analysis-psychro memcheck-analysis-psychro checkmath
+
+$(BUILD)/test_analysis_psychro: tests/test_analysis_psychro.c src/analysis/psychro.c $(ANALYSIS_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/analysis $(CFLAGS) -o $@ tests/test_analysis_psychro.c src/analysis/psychro.c -lm
+
+test: test-analysis-psychro
+test-analysis-psychro: $(BUILD)/test_analysis_psychro
+	./$(BUILD)/test_analysis_psychro
+
+memcheck: memcheck-analysis-psychro
+memcheck-analysis-psychro: $(BUILD)/test_analysis_psychro
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_psychro
+
+# Independent check of the psychro expected values (Python oracle, not in `make test`).
+checkmath:
+	python3 tools/check_psychro.py
