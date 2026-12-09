@@ -156,6 +156,51 @@ memcheck-stored: $(BUILD)/test_stored $(BUILD)/store $(BUILD)/capture
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/store --sensor bme280 --dir $$d; \
 	rc=$$?; rm -rf $$d; exit $$rc
 
+# --- sensor readouts (src/capture): pure decoding, no hardware ---
+.PHONY: test-mlx90614 memcheck-mlx90614
+
+$(BUILD)/test_mlx90614: tests/test_mlx90614.c tests/i2c_stub.c tests/i2c_stub.h src/capture/mlx90614.c $(CAPTURE_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture -Itests $(CFLAGS) -o $@ tests/test_mlx90614.c tests/i2c_stub.c src/capture/mlx90614.c
+
+test: test-mlx90614
+test-mlx90614: $(BUILD)/test_mlx90614
+	./$(BUILD)/test_mlx90614
+
+memcheck: memcheck-mlx90614
+memcheck-mlx90614: $(BUILD)/test_mlx90614
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_mlx90614
+
+.PHONY: test-bme280 memcheck-bme280
+
+$(BUILD)/test_bme280: tests/test_bme280.c tests/i2c_stub.c tests/i2c_stub.h src/capture/bme280.c $(CAPTURE_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture -Itests $(CFLAGS) -o $@ tests/test_bme280.c tests/i2c_stub.c src/capture/bme280.c
+
+test: test-bme280
+test-bme280: $(BUILD)/test_bme280
+	./$(BUILD)/test_bme280
+
+memcheck: memcheck-bme280
+memcheck-bme280: $(BUILD)/test_bme280
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_bme280
+
+# Both drivers on one scripted bus: every row of the failure-mode table.
+.PHONY: test-sensor-faults memcheck-sensor-faults
+
+$(BUILD)/test_sensor_faults: tests/test_sensor_faults.c tests/i2c_stub.c tests/i2c_stub.h \
+                             src/capture/bme280.c src/capture/mlx90614.c $(CAPTURE_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture -Itests $(CFLAGS) -o $@ tests/test_sensor_faults.c \
+		tests/i2c_stub.c src/capture/bme280.c src/capture/mlx90614.c
+
+test: test-sensor-faults
+test-sensor-faults: $(BUILD)/test_sensor_faults
+	./$(BUILD)/test_sensor_faults
+
+memcheck: memcheck-sensor-faults
+memcheck-sensor-faults: $(BUILD)/test_sensor_faults
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_sensor_faults
 # --- analysis (src/analysis); see docs/analysis-plan.md ---
 ANALYSIS_HDR := include/record.h $(wildcard src/analysis/*.h)
 
