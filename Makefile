@@ -201,3 +201,83 @@ test-sensor-faults: $(BUILD)/test_sensor_faults
 memcheck: memcheck-sensor-faults
 memcheck-sensor-faults: $(BUILD)/test_sensor_faults
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_sensor_faults
+# --- analysis (src/analysis); see docs/analysis-plan.md ---
+ANALYSIS_HDR := include/record.h $(wildcard src/analysis/*.h)
+
+.PHONY: test-analysis-psychro memcheck-analysis-psychro checkmath
+
+$(BUILD)/test_analysis_psychro: tests/test_analysis_psychro.c src/analysis/psychro.c $(ANALYSIS_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/analysis $(CFLAGS) -o $@ tests/test_analysis_psychro.c src/analysis/psychro.c -lm
+
+test: test-analysis-psychro
+test-analysis-psychro: $(BUILD)/test_analysis_psychro
+	./$(BUILD)/test_analysis_psychro
+
+memcheck: memcheck-analysis-psychro
+memcheck-analysis-psychro: $(BUILD)/test_analysis_psychro
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_psychro
+
+# Independent check of the psychro expected values (Python oracle, not in `make test`).
+checkmath:
+	python3 tools/check_psychro.py
+
+.PHONY: test-analysis-wet memcheck-analysis-wet
+
+$(BUILD)/test_analysis_wet: tests/test_analysis_wet.c src/analysis/wet.c $(ANALYSIS_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/analysis $(CFLAGS) -o $@ tests/test_analysis_wet.c src/analysis/wet.c -lm
+
+test: test-analysis-wet
+test-analysis-wet: $(BUILD)/test_analysis_wet
+	./$(BUILD)/test_analysis_wet
+
+memcheck: memcheck-analysis-wet
+memcheck-analysis-wet: $(BUILD)/test_analysis_wet
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_wet
+
+.PHONY: test-analysis-pair memcheck-analysis-pair
+
+ANALYSIS_PAIR := src/analysis/pair.c src/analysis/psychro.c
+
+$(BUILD)/test_analysis_pair: tests/test_analysis_pair.c $(ANALYSIS_PAIR) $(ANALYSIS_HDR) $(STORE_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/analysis -Isrc/store $(CFLAGS) -o $@ tests/test_analysis_pair.c $(ANALYSIS_PAIR) -lm
+
+test: test-analysis-pair
+test-analysis-pair: $(BUILD)/test_analysis_pair
+	./$(BUILD)/test_analysis_pair
+
+memcheck: memcheck-analysis-pair
+memcheck-analysis-pair: $(BUILD)/test_analysis_pair
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_pair
+
+# The analysis CLI: mwanalyze --dir DIR (reads both sensors through the store reader).
+.PHONY: test-analysis-cli memcheck-analysis-cli
+
+ANALYSIS_SRC := src/analysis/analyze.c src/analysis/pair.c src/analysis/psychro.c src/analysis/wet.c
+
+all: $(BUILD)/mwanalyze
+
+$(BUILD)/mwanalyze: $(ANALYSIS_SRC) $(STORE_LIB) $(ANALYSIS_HDR) $(STORE_HDR) src/capture/log.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/analysis -Isrc/store -Isrc/capture $(CFLAGS) -o $@ $(ANALYSIS_SRC) $(STORE_LIB) -lm
+
+$(BUILD)/test_analysis_cli: tests/test_analysis_cli.c $(STORE_LIB) $(STORE_HDR) src/capture/log.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/store -Isrc/capture $(CFLAGS) -o $@ tests/test_analysis_cli.c $(STORE_LIB)
+
+# Spawns capture, store and mwanalyze from this same build dir.
+test: test-analysis-cli
+test-analysis-cli: $(BUILD)/test_analysis_cli $(BUILD)/mwanalyze $(BUILD)/store $(BUILD)/capture
+	./$(BUILD)/test_analysis_cli $(BUILD)
+
+# The test itself, then mwanalyze under valgrind over a real fake pipeline (MLX missing).
+memcheck: memcheck-analysis-cli
+memcheck-analysis-cli: $(BUILD)/test_analysis_cli $(BUILD)/mwanalyze $(BUILD)/store $(BUILD)/capture
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_cli $(BUILD)
+	d=$$(mktemp -d) && \
+	./$(BUILD)/capture --sensor bme280 --fake --binary --interval-ms 1 --count 50 2>/dev/null | \
+	./$(BUILD)/store --sensor bme280 --dir $$d 2>/dev/null && \
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/mwanalyze --dir $$d > /dev/null; \
+	rc=$$?; rm -rf $$d; exit $$rc

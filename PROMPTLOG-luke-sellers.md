@@ -6,10 +6,9 @@ By M5 this must include at least: one revised plan, one rejected diff,
 one tool-output debugging loop with real hardware evidence, and one
 review of my partner's work.
 
-Template for each episode -- delete this block once the first real one
-is written.
+I did not have access to the hardware throughout this project, my partner was in charge of it. Because of this a tool-output debugging loop with real hardware evidence was difficult for me to do.
 
-## Episode 1 -- <date> -- <one-line title>
+## Episode 1 -- <10/26> -- review of initial milestone
 
 **Context.** Review our code from M0/M1 again to make sure we were moving in the right direction for M2/M3.
 
@@ -20,9 +19,9 @@ is written.
 **My judgment.** I changed the identifier from M1 to M2. I also set my git name and email before doing anything else since it could have confused mine and rickys commits. I accepted not rewriting history.
 
 **Evidence.** The dmesg, i2cdetect, timing capture, or test output that
-settled it. Not a description of evidence.
+settled it
 
-**Outcome.** The commit landed in an .
+**Outcome.** The commit landed.
 
 ## Episode 2 -- 10/27 -- Explore session for the storage layer
 
@@ -32,7 +31,7 @@ settled it. Not a description of evidence.
 
 **What came back.** A report with line citations and four groups of questions on the file layout, fsync, recovery, and one writer vs many. 
 
-**My judgment.** I checked the citations against the repo and the quotes against PROBLEM.md to make sure they matched which they did. It also said that PROBLEM.md never said how much data we may lose so I had to decide that myself, and I chose to go with at most one record per sensor.
+**My judgment.** I checked the citations against the repo and the quotes against PROBLEM.md to make sure they matched which they did. It also said that PROBLEM.md never said how much data we may lose so I had to decide that myself, I chose to go with at most one record per sensor.
 
 **Evidence.** How capture emits records:
 
@@ -59,13 +58,13 @@ power cut..
 
 ## Episode 3 -- 10/27 -- Storage plan and revisions
 
-**Context.** Exploration done, need storage plan before code written.
+**Context.** Exploration done, need storage plan before code.
 
 **What I asked.** Still in plan mode making no edits I asked claude to plan for my decisions. fsync each record, one append only log per sensor, recovery truncates a torn tail and doesnt resync, one process per sensor, CRC in src/store, record.h and src/capture remain the same. Also asked for a file format, API, recovery algorithm and tests written first, and any issues it foresaw with my decisions.
 
 **What came back.** A full plan with 32 byte header, a store API, a recovery algorithm and 45 tests. It then listed 10 issues with my decisions to take into consideration.
 
-**My judgment.** I did not approve right away. I sent it to plan again with four changes, one file sensor per boot with ECORRUPT renaming the file to track it and starting fresh segment, commit with M3 instead of M4, any edits to the makefile only add lines not delete any, and split commits into segments so testing can be done before each commit. The plan came back with necessary changes and an issue that I reviewed in a seperate claude session before changing. It said that make won’t allow a second recipe on an existing target, so it adds a new test target per step. On a Pi that stays powered for weeks, one boot is one huge segment, so one bad bit would still quarantine weeks of data. I added rotation (a segment holds at most 8640 records) and made the reader salvage a quarantined file up to its first bad record. I then chose not to let the reader skip past corruption, to keep the no-resync rule. I also declined auto-approve for the edits.
+**My judgment.** I did not approve right away. I sent it to plan again with four changes, one file sensor per boot with ECORRUPT renaming the file to track it and starting fresh segment, commit with M3 instead of M4, any edits to the makefile only add lines not delete any, and split commits into segments so testing can be done before each commit. The plan came back with necessary changes and an issue that I reviewed in a seperate claude session before changing. It said that make won’t allow a second recipe on an existing target, so it adds a new test target per step. On a Pi that stays powered for weeks, one boot is one huge segment, so one bad bit would still quarantine weeks of data. So I added rotation (a segment holds at most 8640 records) and made the reader salvage a quarantined file up to its first bad record. I then chose not to let the reader skip past corruption, to keep the no-resync rule.
 
 **Evidence.** Plan 1 (Claude Code):
 
@@ -126,5 +125,137 @@ Plan 3 (Claude Code):
   corruption, which you ruled out.
 
 **Outcome.** Saved to docs/store-plan.md.
+
+## Episode 4 -- 12/8 -- Sensor readout plan
+
+**Context.** The BME280 and MLX90614 readouts in src/capture still returned ENOSYS, so nothing could run on the actual sensors. Ricky asked me to take the readouts and the analysis. I don't have the Pi, so I could only do the parts that don't need hardware.
+
+**What I asked.** Plan mode, no edits. I told it this was my session and to edit bme280.c or mlx90614.c. I asked it to read CLAUDE.md, record.h, src/capture and the tests, then plan its implementation of init and read for both sensors, the compensation and checksum math as pure functions, hand computed test values with a named independent source for each, failure modes, and which datasheet sections it was relying on and was unsure about.
+
+**What came back.** A six-part plan. P1: register sequences, P2: pure functions, P3: test vectors B1-B8 and M1-M5, P4: a failure-mode table, and P5: a list of things it was unsure of (clock stretching on the Pi, PWM mode at power-up, the MLX start-up time). It also said its datasheet section numbers were from memory.
+
+**My judgment.** Before approving I had the test numbers rechecked in a separate Claude code session, using Python written from the datasheet's double-precision formulas and not from the C code. They all matched (temperatures 2508, -786, 5011; humidities 5588, 8907, 5179, 8259; CRC check 0xF4; PECs 0x30 and 0xC9). I changed three things. 1. Commit under prefix M5 not M3. 2. reprint the failure mode table to confirm. 3. Hold off on the speed bus check in P2 before I confirm the pi path. 
+
+**Evidence.** ┌────────────────┬──────────┬───────────────────────┬────────────────────┐
+  │    Failure     │ Detected │         errno         │       Action       │
+  │                │    by    │                       │                    │
+  ├────────────────┼──────────┼───────────────────────┼────────────────────┤
+  │ NACK           │          │ ENXIO/EREMOTEIO (from │ No retry in the    │
+  │ (unplugged or  │ ioctl    │  the kernel, passed   │ driver; capture    │
+  │ wrong address) │ fails    │ through)              │ re-runs init on    │
+  │                │          │                       │ the next sample    │
+  ├────────────────┼──────────┼───────────────────────┼────────────────────┤
+  │ Bus timeout    │ ioctl    │ ETIMEDOUT             │ Same               │
+  │                │ fails    │                       │                    │
+  ├────────────────┼──────────┼───────────────────────┼────────────────────┤
+  │ Bad PEC (MLX) │ CRC mismatch │ EBADMSG              │  fails again,     │
+  │               │              │                      │ READ_ERR          │
+  Action: Retry once; if it fails again, READ_ERR
+  ────────────────────────────────────────              
+  Failure: MLX error flag (bit 15)                      
+  Detected by: Data word
+  errno: EIO
+  Action: READ_ERR, no retry     
+  ────────────────────────────────────────
+  Failure: Value out of range
+  Detected by: Pure function     
+  errno: ERANGE
+  Action: READ_ERR
+  ────────────────────────────────────────              
+  Failure: BME measuring stuck   
+  Detected by: Poll timeout      
+  errno: ETIMEDOUT
+  Action: READ_ERR
+  ────────────────────────────────────────
+  Failure: BME lost power (config reset)
+  Detected by: adc_H == 0x8000 or adc_T == 0x80000
+  errno: ENODATA
+  Action: READ_ERR; re-init restores it
+  ────────────────────────────────────────
+  Failure: Calibration all 0x00 or 0xFF 
+  Detected by: parse_calib
+  errno: EIO
+  Action: Init fails; stays degraded and keeps retrying
+  ────────────────────────────────────────
+  Failure: BMP280 swapped in
+  Detected by: Chip ID 0x58
+  errno: ENODEV
+  Action: Same, with the existing message
+  ────────────────────────────────────────
+  Failure: Stuck bus
+  Detected by: Every transfer times out, in both processes
+  errno: ETIMEDOUT
+  Action: Degrade and log; no recovery attempt from user space
+
+  reprinted confirmed table above
+
+**Outcome.** Approved with the changes.
+
+## Episode 5 -- 12/8 -- Test first and break code on purpose
+
+**Context.** Wanted proof that the new tests could actually fail sinc ethe fault tests were written after the drivers.
+
+**What I asked.** Follow the plan
+
+**What came back.** For the MLX tests it wrote stubs that compile but return wrong values, ran the tests and showed them failing, then implemented. For the fault tests, which passed first time, it broke the drivers four ways in a throwaway copy (no PEC retry, wrong register write order, writing a result before checking it, a status poll that never gives up).
+
+**My judgment.** Agent proposed the mutation checks. All four mutants were caught though. One printed nothing at first which means that the build had failed. It then fixed that and re-ran. It also noticed make asan doesn't fail on undefined behaviour (no -fno-sanitize-recover), but left it alone because the Makefile is shared.
+
+**Evidence.** FAIL tests/test_mlx90614.c:46: mlx90614_pec(check, 9) == 0xF4
+FAIL tests/test_mlx90614.c:52: decode(0x5a, 0x07, d2 3a 30) = -38/-999999, want 0/2801
+...
+As expected, 14 checks fail.
+
+**Outcome.** Five commits on luke/readouts, 8c7efae to 483e4c0. make, make test, make asan and make memcheck all passed (in a Debian arm64 container, gcc 12).
+
+## Episode 6 -- 12/8 -- Review session for rickys code
+
+**Context.** Wanted to review rickys code
+
+**What I asked.** Plan mode, no edits. Fresh-context review of Ricky's code in this repo        
+  https://github.com/Luke-Sellers/CS370-Team-Project-Fall26.                    
+  src/capture/capture.c, i2c.c, fake.c, log.c and include/record.h. Do not      
+  review bme280.c, mlx90614.c, src/store or src/analysis (those are mine).      
+                                                                                
+  Check against CLAUDE.md and PROBLEM.md. Look especially at what happens when  
+  init or a read fails, what happens when store dies (EPIPE/SIGPIPE), signal    
+  handling and clean shutdown, short writes of the 32-byte record to the pipe,  
+  exit codes, heartbeat, timestamp and interval arithmetic (overflow, clock     
+  steps), file descriptor leaks, and anything that could make capture stop      
+  instead of degrade.                                                           
+                                                                                
+  Report up to 8 findings, ranked. For each output file:line, quote the exact   
+  line, how it could fail, and how I could verify it with a test or command.    
+  Say "not sure" where you are not sure. Do not claim a bug you cannot point to 
+  a line for.
+
+**What came back.** It wrote back 8 issues found within various files. Most were housekeeping things or based on connections to files that havent been written yet. The main issue that arose was that the heartbeats would fall behind every sample which could cause further process issues.
+
+**My judgment.** I marked this as a valid concern and let ricky know
+
+**Evidence.** 3. Heartbeats only happen once per sample, so a long interval or a slow read 
+  stops them
+
+  src/capture/capture.c:349-351, with :123 and :127-129
+          if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 && ts_ns(&now) >=
+  ts_ns(&next_hb)) {
+              heartbeat(&start, &c, sensor_ok);
+              next_hb.tv_sec += o.heartbeat_s;
+  - The bug:
+    - The heartbeat check only runs after each sleep.
+    - --interval-ms has no upper limit (line 123).
+    - next_hb moves forward by only one period per check.
+  - What goes wrong: if --interval-ms 150000 --heartbeat-s 60, heartbeats come
+    every 150 s. next_hb then falls further behind and fires on every sample
+    from then on. A watchdog that expects one every 60 s would kill a healthy
+    process.
+  - Comment mismatch: the comment at 127 says "At most 60 s", but line 129
+    allows up to 3600. CLAUDE.md's "heartbeat within 60 s of start" is still
+    met, because the first heartbeat is logged straight away at line 286.
+  - To verify: build/capture --sensor bme280 --fake --interval-ms 150000 --count
+    3 2>&1 >/dev/null | grep heartbeat and compare the timestamps.
+
+**Outcome.** I marked this as a valid concern and let ricky know
+
 
 ---
