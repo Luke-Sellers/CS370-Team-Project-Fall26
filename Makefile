@@ -176,3 +176,17 @@ memcheck-analysis-psychro: $(BUILD)/test_analysis_psychro
 # Independent check of the psychro expected values (Python oracle, not in `make test`).
 checkmath:
 	python3 tools/check_psychro.py
+
+.PHONY: test-analysis-wet memcheck-analysis-wet
+
+$(BUILD)/test_analysis_wet: tests/test_analysis_wet.c src/analysis/wet.c $(ANALYSIS_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/analysis $(CFLAGS) -o $@ tests/test_analysis_wet.c src/analysis/wet.c -lm
+
+test: test-analysis-wet
+test-analysis-wet: $(BUILD)/test_analysis_wet
+	./$(BUILD)/test_analysis_wet
+
+memcheck: memcheck-analysis-wet
+memcheck-analysis-wet: $(BUILD)/test_analysis_wet
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_wet
