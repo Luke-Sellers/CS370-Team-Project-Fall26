@@ -190,3 +190,19 @@ test-analysis-wet: $(BUILD)/test_analysis_wet
 memcheck: memcheck-analysis-wet
 memcheck-analysis-wet: $(BUILD)/test_analysis_wet
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_wet
+
+.PHONY: test-analysis-pair memcheck-analysis-pair
+
+ANALYSIS_PAIR := src/analysis/pair.c src/analysis/psychro.c
+
+$(BUILD)/test_analysis_pair: tests/test_analysis_pair.c $(ANALYSIS_PAIR) $(ANALYSIS_HDR) $(STORE_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/analysis -Isrc/store $(CFLAGS) -o $@ tests/test_analysis_pair.c $(ANALYSIS_PAIR) -lm
+
+test: test-analysis-pair
+test-analysis-pair: $(BUILD)/test_analysis_pair
+	./$(BUILD)/test_analysis_pair
+
+memcheck: memcheck-analysis-pair
+memcheck-analysis-pair: $(BUILD)/test_analysis_pair
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_pair
