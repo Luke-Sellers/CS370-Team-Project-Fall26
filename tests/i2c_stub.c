@@ -52,6 +52,10 @@ static void log_xfer(char op, uint8_t addr, uint8_t reg, uint8_t val, uint16_t l
 /* Returns 0 if a device answers at addr, or -1 with errno set. */
 static int address(uint8_t addr)
 {
+    if (stub.bus_stuck) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
     if (stub.fail_count != 0 && addr == stub.fail_addr) {
         if (stub.fail_count > 0)
             stub.fail_count--;

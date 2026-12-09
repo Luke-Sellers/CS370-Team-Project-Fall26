@@ -41,6 +41,8 @@ struct stub_bus {
     uint8_t fail_addr;
     int fail_count;
     int fail_errno;
+    /* SDA held low: every transfer to every address times out. */
+    int bus_stuck;
 
     struct stub_xfer log[STUB_LOG_MAX];
     int nlog;
