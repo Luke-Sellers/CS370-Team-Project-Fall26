@@ -159,9 +159,9 @@ memcheck-stored: $(BUILD)/test_stored $(BUILD)/store $(BUILD)/capture
 # --- sensor readouts (src/capture): pure decoding, no hardware ---
 .PHONY: test-mlx90614 memcheck-mlx90614
 
-$(BUILD)/test_mlx90614: tests/test_mlx90614.c src/capture/mlx90614.c $(CAPTURE_HDR)
+$(BUILD)/test_mlx90614: tests/test_mlx90614.c tests/i2c_stub.c tests/i2c_stub.h src/capture/mlx90614.c $(CAPTURE_HDR)
 	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ tests/test_mlx90614.c src/capture/mlx90614.c
+	$(CC) $(CPPFLAGS) -Isrc/capture -Itests $(CFLAGS) -o $@ tests/test_mlx90614.c tests/i2c_stub.c src/capture/mlx90614.c
 
 test: test-mlx90614
 test-mlx90614: $(BUILD)/test_mlx90614
@@ -173,9 +173,9 @@ memcheck-mlx90614: $(BUILD)/test_mlx90614
 
 .PHONY: test-bme280 memcheck-bme280
 
-$(BUILD)/test_bme280: tests/test_bme280.c tests/i2c_stub.c src/capture/bme280.c $(CAPTURE_HDR)
+$(BUILD)/test_bme280: tests/test_bme280.c tests/i2c_stub.c tests/i2c_stub.h src/capture/bme280.c $(CAPTURE_HDR)
 	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ tests/test_bme280.c tests/i2c_stub.c src/capture/bme280.c
+	$(CC) $(CPPFLAGS) -Isrc/capture -Itests $(CFLAGS) -o $@ tests/test_bme280.c tests/i2c_stub.c src/capture/bme280.c
 
 test: test-bme280
 test-bme280: $(BUILD)/test_bme280

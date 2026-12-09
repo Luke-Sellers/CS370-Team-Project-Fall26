@@ -1,6 +1,9 @@
 #include "mlx90614.h"
+#include "i2c.h"
 
 #include <errno.h>
+#include <stdio.h>
+#include <string.h>
 
 /* Datasheet ranges. Tobj1: raw 0x27AD..0x7FFF, -70.01..382.19 C.
  * Ta: the -40..125 C operating range, in 0.01 C. */
@@ -38,23 +41,48 @@ int mlx90614_decode(uint8_t addr, uint8_t reg, const uint8_t raw[3], int32_t *ce
     return 0;
 }
 
+/* Read and decode one RAM word. A PEC mismatch is most likely noise on
+ * the wire, so it gets one immediate second read; anything else is
+ * reported at once. Returns 0, or -1 with errno set. */
+static int read_word(int fd, uint8_t addr, uint8_t reg, int32_t *centi)
+{
+    uint8_t raw[3];
+    int rc = -EBADMSG;
+
+    for (int attempt = 0; attempt < 2 && rc == -EBADMSG; attempt++) {
+        if (i2c_read_reg(fd, addr, reg, raw, sizeof raw) < 0)
+            return -1;
+        rc = mlx90614_decode(addr, reg, raw, centi);
+    }
+    if (rc < 0) {
+        errno = -rc;
+        return -1;
+    }
+    return 0;
+}
+
 int mlx90614_init(int fd, struct mlx90614_dev *dev, uint8_t addr)
 {
-    (void)fd;
+    int32_t ta;
+
     dev->addr = addr;
-    /* TODO(next step): read MLX90614_REG_TA once to confirm the sensor
-     * answers, and check the PEC byte. */
+    if (read_word(fd, addr, MLX90614_REG_TA, &ta) < 0) {
+        int e = errno; /* the caller logs it; fprintf may change it */
+        fprintf(stderr, "mlx90614: no valid reading at 0x%02x: %s\n", addr, strerror(e));
+        errno = e;
+        return -1;
+    }
     return 0;
 }
 
 int mlx90614_read(int fd, const struct mlx90614_dev *dev, int32_t *obj_centi, int32_t *amb_centi)
 {
-    (void)fd;
-    (void)dev;
-    (void)obj_centi;
-    (void)amb_centi;
-    /* TODO(next step): read 3 bytes (LSB, MSB, PEC) from 0x07 and 0x06,
-     * verify PEC, convert raw * 0.02 K to 0.01 C as (raw * 2 - 27315). */
-    errno = ENOSYS;
-    return -1;
+    int32_t obj, amb;
+
+    if (read_word(fd, dev->addr, MLX90614_REG_TOBJ, &obj) < 0 ||
+        read_word(fd, dev->addr, MLX90614_REG_TA, &amb) < 0)
+        return -1;
+    *obj_centi = obj;
+    *amb_centi = amb;
+    return 0;
 }

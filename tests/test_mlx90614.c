@@ -9,7 +9,9 @@
  */
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 
+#include "i2c_stub.h"
 #include "mlx90614.h"
 
 static int failures;
@@ -69,6 +71,40 @@ int main(void)
     EXPECT(0x5B, MLX90614_REG_TOBJ, 0xD2, 0x3A, 0x30, -EBADMSG, 0); /* PEC covers the address */
     EXPECT(0x5A, MLX90614_REG_TA, 0xD2, 0x3A, 0x30, -EBADMSG, 0);   /* ... and the register */
     EXPECT(0x5A, MLX90614_REG_TOBJ, 0xD2, 0xBA, 0xB9, -EIO, 0);     /* error flag, good PEC */
+
+    /* Port, against the stub: a healthy sensor at 0x5A showing the M2
+     * and M3 words. */
+    {
+        struct mlx90614_dev dev;
+        int32_t obj = 0, amb = 0;
+
+        stub_reset();
+        stub.mlx_present = 1;
+        stub.mlx_addr = 0x5A;
+        memcpy(stub.mlx[MLX90614_REG_TOBJ], (uint8_t[3]){ 0xD2, 0x3A, 0x30 }, 3);
+        memcpy(stub.mlx[MLX90614_REG_TA], (uint8_t[3]){ 0xF7, 0x3A, 0xC9 }, 3);
+
+        CHECK(mlx90614_init(100, &dev, 0x5A) == 0);
+        CHECK(dev.addr == 0x5A);
+        /* Init proves the sensor answers with a checked word. */
+        CHECK(stub.nlog == 1 && stub.log[0].op == 'r' && stub.log[0].reg == MLX90614_REG_TA &&
+              stub.log[0].len == 3);
+
+        stub.nlog = 0;
+        CHECK(mlx90614_read(100, &dev, &obj, &amb) == 0);
+        CHECK(obj == 2801 && amb == 2875);
+        CHECK(stub.nlog == 2 && stub.log[0].reg == MLX90614_REG_TOBJ &&
+              stub.log[1].reg == MLX90614_REG_TA);
+    }
+
+    /* Nothing at the address: init fails with the kernel's NACK errno. */
+    {
+        struct mlx90614_dev dev;
+
+        stub_reset();
+        errno = 0;
+        CHECK(mlx90614_init(100, &dev, 0x5A) == -1 && errno == ENXIO);
+    }
 
     if (failures == 0)
         printf("test_mlx90614: all checks passed\n");
