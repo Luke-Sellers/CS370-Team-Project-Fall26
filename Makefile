@@ -206,3 +206,33 @@ test-analysis-pair: $(BUILD)/test_analysis_pair
 memcheck: memcheck-analysis-pair
 memcheck-analysis-pair: $(BUILD)/test_analysis_pair
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_pair
+
+# The analysis CLI: mwanalyze --dir DIR (reads both sensors through the store reader).
+.PHONY: test-analysis-cli memcheck-analysis-cli
+
+ANALYSIS_SRC := src/analysis/analyze.c src/analysis/pair.c src/analysis/psychro.c src/analysis/wet.c
+
+all: $(BUILD)/mwanalyze
+
+$(BUILD)/mwanalyze: $(ANALYSIS_SRC) $(STORE_LIB) $(ANALYSIS_HDR) $(STORE_HDR) src/capture/log.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/analysis -Isrc/store -Isrc/capture $(CFLAGS) -o $@ $(ANALYSIS_SRC) $(STORE_LIB) -lm
+
+$(BUILD)/test_analysis_cli: tests/test_analysis_cli.c $(STORE_LIB) $(STORE_HDR) src/capture/log.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/store -Isrc/capture $(CFLAGS) -o $@ tests/test_analysis_cli.c $(STORE_LIB)
+
+# Spawns capture, store and mwanalyze from this same build dir.
+test: test-analysis-cli
+test-analysis-cli: $(BUILD)/test_analysis_cli $(BUILD)/mwanalyze $(BUILD)/store $(BUILD)/capture
+	./$(BUILD)/test_analysis_cli $(BUILD)
+
+# The test itself, then mwanalyze under valgrind over a real fake pipeline (MLX missing).
+memcheck: memcheck-analysis-cli
+memcheck-analysis-cli: $(BUILD)/test_analysis_cli $(BUILD)/mwanalyze $(BUILD)/store $(BUILD)/capture
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_analysis_cli $(BUILD)
+	d=$$(mktemp -d) && \
+	./$(BUILD)/capture --sensor bme280 --fake --binary --interval-ms 1 --count 50 2>/dev/null | \
+	./$(BUILD)/store --sensor bme280 --dir $$d 2>/dev/null && \
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/mwanalyze --dir $$d > /dev/null; \
+	rc=$$?; rm -rf $$d; exit $$rc
