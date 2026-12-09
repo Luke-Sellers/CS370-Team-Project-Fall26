@@ -6,9 +6,11 @@
  *   capture --sensor S --binary [--interval-ms N] [--fake] | store --sensor S --dir DIR
  * with capture and store found next to this executable.
  *
- * Step 1 (this file so far): start both pipelines, reap and log any child
- * that exits (its partner is stopped too), heartbeat, and on SIGTERM or
- * SIGINT stop every child and exit. Restart with backoff is step 2.
+ * A pipeline is one unit: when either process exits, the other is stopped
+ * (SIGTERM, SIGKILL after 5 s), both are reaped, and the pair is started
+ * again after a backoff of 1 s doubling to 30 s, back to 1 s once the
+ * pipeline has run for 60 s. One pipeline never touches the other. On
+ * SIGTERM or SIGINT every child is stopped and the supervisor exits 0.
  *
  * Signals: SIGCHLD, SIGTERM and SIGINT are blocked and taken synchronously
  * with sigtimedwait in the main loop, so no handler ever runs.
@@ -39,6 +41,9 @@ enum { EXIT_EXEC = 127 }; /* a child that could not become capture/store */
 
 #define GRACE_MS     5000L  /* SIGTERM -> SIGKILL */
 #define HEARTBEAT_MS 60000L
+#define BACKOFF_MIN_S 1L
+#define BACKOFF_MAX_S 30L
+#define HEALTHY_MS   60000L /* a run this long resets the backoff */
 
 struct opts {
     const char *dir;
@@ -49,9 +54,14 @@ struct opts {
 struct pipeline {
     const char *sensor;
     pid_t cap, sto;  /* -1 = not running (never signalled once reaped) */
-    int stopping;    /* SIGTERM sent to whatever is left */
+    int stopping;    /* coming down: SIGTERM sent to whatever is left */
     int killed;      /* SIGKILL sent */
     int64_t kill_at; /* monotonic ms: SIGKILL survivors after this */
+    int waiting;     /* both reaped, restart scheduled */
+    int64_t restart_at;
+    int64_t started_at;
+    long backoff_s;  /* delay before the next restart */
+    unsigned long restarts;
 };
 
 static char g_capture[PATH_MAX];
@@ -249,16 +259,19 @@ static void start_pipeline(struct pipeline *p, const struct opts *o, const sigse
     cargv[n] = NULL;
 
     p->cap = p->sto = -1;
-    p->stopping = p->killed = 0;
+    p->stopping = p->killed = p->waiting = 0;
+    p->started_at = now;
 
     if (pipe2(fds, O_CLOEXEC) < 0) {
         log_msg("%s: pipe2: %s; pipeline not started", p->sensor, strerror(errno));
+        p->stopping = 1; /* nothing to stop: the loop goes straight to backoff */
         return;
     }
     p->sto = spawn(sargv, fds[0], STDIN_FILENO, orig);
     if (p->sto < 0) {
         log_msg("%s: fork store: %s; pipeline not started", p->sensor, strerror(errno));
         p->sto = -1;
+        p->stopping = 1;
         goto out;
     }
     p->cap = spawn(cargv, fds[1], STDOUT_FILENO, orig);
@@ -351,10 +364,35 @@ static void reap_all(struct pipeline *ps, size_t nps, int shutting_down, int64_t
             p->sto = -1;
 
         if (!p->stopping && !shutting_down) {
-            log_msg("%s: stopping the rest of the pipeline (restart comes in step 2)", p->sensor);
+            log_msg("%s: pipeline down; stopping the rest of it", p->sensor);
             stop_pipeline(p, now);
         }
     }
+}
+
+/* Both processes are reaped: schedule the restart. */
+static void enter_backoff(struct pipeline *p, int64_t now)
+{
+    int64_t ran = now - p->started_at;
+    long delay;
+
+    if (ran >= HEALTHY_MS)
+        p->backoff_s = BACKOFF_MIN_S;
+    delay = p->backoff_s;
+    p->backoff_s = p->backoff_s * 2 > BACKOFF_MAX_S ? BACKOFF_MAX_S : p->backoff_s * 2;
+    p->stopping = 0;
+    p->waiting = 1;
+    p->restart_at = now + delay * 1000;
+    log_msg("%s: restart in %ld s (ran %lld ms)", p->sensor, delay, (long long)ran);
+}
+
+static const char *state_name(const struct pipeline *p)
+{
+    if (p->waiting)
+        return "backoff";
+    if (p->stopping)
+        return "stopping";
+    return (p->cap > 0 && p->sto > 0) ? "up" : "down";
 }
 
 static void heartbeat(int64_t start, const struct pipeline *ps, size_t nps)
@@ -364,9 +402,9 @@ static void heartbeat(int64_t start, const struct pipeline *ps, size_t nps)
 
     buf[0] = '\0';
     for (size_t i = 0; i < nps && used < sizeof buf; i++) {
-        int w = snprintf(buf + used, sizeof buf - used, " %s=%s(capture=%ld store=%ld)",
-                         ps[i].sensor, (ps[i].cap > 0 && ps[i].sto > 0) ? "up" : "down",
-                         (long)ps[i].cap, (long)ps[i].sto);
+        int w = snprintf(buf + used, sizeof buf - used,
+                         " %s=%s(capture=%ld store=%ld restarts=%lu)", ps[i].sensor,
+                         state_name(&ps[i]), (long)ps[i].cap, (long)ps[i].sto, ps[i].restarts);
         if (w < 0)
             break;
         used += (size_t)w;
@@ -379,8 +417,8 @@ int main(int argc, char **argv)
 {
     struct opts o;
     struct pipeline ps[] = {
-        { .sensor = "bme280", .cap = -1, .sto = -1 },
-        { .sensor = "mlx90614", .cap = -1, .sto = -1 },
+        { .sensor = "bme280", .cap = -1, .sto = -1, .backoff_s = BACKOFF_MIN_S },
+        { .sensor = "mlx90614", .cap = -1, .sto = -1, .backoff_s = BACKOFF_MIN_S },
     };
     const size_t nps = sizeof ps / sizeof ps[0];
     sigset_t set, orig;
@@ -434,6 +472,10 @@ int main(int argc, char **argv)
             if (ps[i].stopping && !ps[i].killed && (ps[i].cap > 0 || ps[i].sto > 0) &&
                 ps[i].kill_at < wake)
                 wake = ps[i].kill_at;
+            if (ps[i].waiting && !shutting_down && ps[i].restart_at < wake)
+                wake = ps[i].restart_at;
+            if (ps[i].stopping && ps[i].cap < 0 && ps[i].sto < 0 && !shutting_down)
+                wake = now; /* a start that failed outright: back off now */
         }
         if (shutting_down && live == 0)
             break;
@@ -451,6 +493,9 @@ int main(int argc, char **argv)
             shutting_down = 1;
             log_msg("stop requested by %s; stopping every child", strsignal(sig));
             for (size_t i = 0; i < nps; i++) {
+                if (ps[i].waiting)
+                    log_msg("%s: pending restart cancelled", ps[i].sensor);
+                ps[i].waiting = 0;
                 ps[i].stopping = 0; /* a pipeline already stopping gets a fresh grace */
                 stop_pipeline(&ps[i], now);
             }
@@ -467,6 +512,15 @@ int main(int argc, char **argv)
                 send_sig(p, "store", p->sto, SIGKILL);
                 p->killed = 1;
             }
+            if (shutting_down)
+                continue;
+            if (p->stopping && p->cap < 0 && p->sto < 0)
+                enter_backoff(p, now);
+            if (p->waiting && now >= p->restart_at) {
+                p->restarts++;
+                log_msg("%s: restarting (restart #%lu)", p->sensor, p->restarts);
+                start_pipeline(p, &o, &orig, now);
+            }
         }
 
         if (now >= next_hb) {
@@ -475,6 +529,7 @@ int main(int argc, char **argv)
         }
     }
 
-    log_msg("stop reason=signal exit=0 uptime_s=%lld", (long long)((now_ms() - start) / 1000));
+    log_msg("stop reason=signal exit=0 uptime_s=%lld restarts bme280=%lu mlx90614=%lu",
+            (long long)((now_ms() - start) / 1000), ps[0].restarts, ps[1].restarts);
     return 0;
 }

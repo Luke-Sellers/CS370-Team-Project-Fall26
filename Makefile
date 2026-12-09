@@ -163,3 +163,13 @@ all: $(BUILD)/supervisor
 $(BUILD)/supervisor: src/supervisor/supervisor.c src/capture/log.c src/capture/log.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ src/supervisor/supervisor.c src/capture/log.c
+
+.PHONY: test-supervisor
+
+$(BUILD)/test_supervisor: tests/test_supervisor.c
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_supervisor.c
+
+test: test-supervisor
+test-supervisor: $(BUILD)/test_supervisor $(BUILD)/supervisor $(BUILD)/capture $(BUILD)/store
+	./$(BUILD)/test_supervisor $(BUILD)
