@@ -84,9 +84,70 @@ static void slice1_dew_point(void)
     CHECK(psy_dew_point(20.0, 50.0, NULL) == PSY_EINVAL);
 }
 
+static double srh_of(double t, double rh, double ts)
+{
+    double s = NAN;
+    CHECK(psy_surface_rh(t, rh, ts, &s) == PSY_OK);
+    return s;
+}
+
+static void srh_refused(double t, double rh, double ts)
+{
+    double s = 12345.0;
+    CHECK(psy_surface_rh(t, rh, ts, &s) == PSY_EINVAL);
+    CHECK(s == 12345.0);
+}
+
+static void slice2_surface_rh(void)
+{
+    /* Hand-computed table (docs/analysis-plan.md, slice 2). */
+    CHECK_NEAR(srh_of(22.0, 60.0, 18.0), 76.8611, 0.01);  /* typical */
+    CHECK_NEAR(srh_of(22.0, 60.0, 16.0), 87.2429, 0.01);  /* air 60 %, ceiling wet */
+    CHECK_NEAR(srh_of(21.5, 55.0, 19.0), 64.1882, 0.01);  /* fake.c minimum pair */
+    CHECK_NEAR(srh_of(22.5, 85.0, 19.6), 101.5724, 0.01); /* fake.c peak: condensing */
+    CHECK_NEAR(srh_of(26.0, 95.0, 19.0), 145.3583, 0.01); /* shower over a cold ceiling */
+
+    /* Identities: a surface at air temperature sees the air's RH; a surface
+     * at the dew point is saturated. */
+    CHECK_NEAR(srh_of(20.0, 50.0, 20.0), 50.0, 1e-9);
+    for (int t = -20; t <= 60; t += 10)
+        for (int rh = 5; rh <= 100; rh += 5) {
+            CHECK_NEAR(srh_of(t, rh, t), rh, 1e-9);
+            double td = td_of(t, rh);
+            /* Only where Td is itself an accepted surface temperature: at
+             * t = 60, rh = 100, Td rounds to 60 + 7e-15, which is (correctly)
+             * refused, as srh_refused(..., PSY_T_MAX + 0.01) tests below. */
+            if (td >= PSY_T_MIN && td <= PSY_T_MAX)
+                CHECK_NEAR(srh_of(t, rh, td), 100.0, 1e-9);
+        }
+
+    /* A colder surface is damper: strictly decreasing in Ts. */
+    double prev = 1e9;
+    for (double ts = PSY_T_MIN; ts <= PSY_T_MAX; ts += 0.5) {
+        double s = srh_of(22.0, 60.0, ts);
+        CHECK(s < prev);
+        prev = s;
+    }
+
+    /* Not clamped: condensing values stay above 100 and are reported as such. */
+    CHECK(srh_of(22.5, 85.0, 19.6) >= PSY_CONDENSING_RH);
+    CHECK(srh_of(22.0, 60.0, 18.0) < PSY_CONDENSING_RH);
+
+    /* Refused: implausible ceiling temperature, bad air input, NULL. */
+    srh_refused(22.0, 60.0, PSY_T_MIN - 0.01);
+    srh_refused(22.0, 60.0, PSY_T_MAX + 0.01);
+    srh_refused(22.0, 60.0, NAN);
+    srh_refused(22.0, 60.0, 382.19); /* an MLX90614 reading 0xFFFF-ish */
+    srh_refused(22.0, 0.0, 18.0);
+    srh_refused(NAN, 60.0, 18.0);
+    srh_refused(22.0, PSY_RH_MAX + 1.0, 18.0);
+    CHECK(psy_surface_rh(22.0, 60.0, 18.0, NULL) == PSY_EINVAL);
+}
+
 int main(void)
 {
     slice1_dew_point();
+    slice2_surface_rh();
 
     if (failures) {
         fprintf(stderr, "test_analysis_psychro: %d check(s) FAILED\n", failures);

@@ -41,3 +41,16 @@ int psy_dew_point(double t_c, double rh_pct, double *td_c)
     *td_c = PSY_MAGNUS_B * g / (PSY_MAGNUS_A - g);
     return PSY_OK;
 }
+
+/* e_s(Td)/e_s(Ts) = exp(gamma - A*Ts/(B+Ts)): A*Td/(B+Td) equals gamma, so the
+ * dew point need not be computed and converted back. */
+int psy_surface_rh(double t_c, double rh_pct, double ts_c, double *srh_pct)
+{
+    double g;
+
+    if (srh_pct == NULL || !temp_ok(ts_c) || gamma_of(t_c, rh_pct, &g) != PSY_OK)
+        return PSY_EINVAL;
+    /* The exponent is bounded by the accepted ranges (< 7), so exp cannot overflow. */
+    *srh_pct = 100.0 * exp(g - magnus_exp(ts_c));
+    return PSY_OK;
+}

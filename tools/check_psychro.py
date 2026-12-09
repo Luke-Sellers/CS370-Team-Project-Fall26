@@ -54,6 +54,29 @@ TD_TABLE = [
 ]
 
 
+def srh_magnus(t, rh, ts):
+    """Surface RH via the dew point: e_s(Td) / e_s(Ts), both Magnus."""
+    td = td_magnus(t, rh)
+    return 100.0 * math.exp(magnus_f(td) - magnus_f(ts))
+
+
+def srh_buck(t, rh, ts):
+    """Surface RH from vapor pressures directly, Buck curve: e / e_s(Ts)."""
+    return rh * es_buck(t) / es_buck(ts)
+
+
+# (air T, air RH, surface Ts, expected surface RH as in the plan and the C test)
+SRH_TABLE = [
+    (20.0, 50.0, 20.0, 50.0),
+    (20.0, 50.0, 9.2611, 100.0),
+    (22.0, 60.0, 18.0, 76.8611),
+    (22.0, 60.0, 16.0, 87.2429),
+    (21.5, 55.0, 19.0, 64.1882),
+    (22.5, 85.0, 19.6, 101.5724),
+    (26.0, 95.0, 19.0, 145.3583),
+]
+
+
 def main():
     bad = 0
     print("slice 1: dew point            magnus   expected  buck")
@@ -62,6 +85,12 @@ def main():
         ok = abs(m - want) <= 0.0005 and abs(b - want) <= 0.05
         bad += not ok
         print(f"  T={t:6.2f} RH={rh:6.2f}  {m:9.4f} {want:9.4f} {b:9.4f}  {'ok' if ok else 'MISMATCH'}")
+    print("slice 2: surface RH                 magnus   expected  buck")
+    for t, rh, ts, want in SRH_TABLE:
+        m, b = srh_magnus(t, rh, ts), srh_buck(t, rh, ts)
+        ok = abs(m - want) <= 0.0005 and abs(b - want) <= 0.1
+        bad += not ok
+        print(f"  air {t:5.2f}/{rh:6.2f} Ts={ts:7.4f}  {m:9.4f} {want:9.4f} {b:9.4f}  {'ok' if ok else 'MISMATCH'}")
     if bad:
         print(f"check_psychro: {bad} mismatch(es)")
         return 1

@@ -25,4 +25,12 @@ enum psy_status {
  * (%, > 0 and <= PSY_RH_MAX). */
 int psy_dew_point(double t_c, double rh_pct, double *td_c);
 
+/* At or above this, air at the surface is saturated: water condenses there. */
+#define PSY_CONDENSING_RH 100.0
+
+/* Relative humidity (%) of room air (t_c, rh_pct) cooled to a surface at ts_c,
+ * i.e. e_s(Td) / e_s(Ts). Not clamped: above PSY_CONDENSING_RH means the
+ * surface is below the dew point. ts_c must be within PSY_T_MIN..PSY_T_MAX. */
+int psy_surface_rh(double t_c, double rh_pct, double ts_c, double *srh_pct);
+
 #endif /* MOLDWATCH_PSYCHRO_H */
