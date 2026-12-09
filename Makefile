@@ -173,3 +173,10 @@ $(BUILD)/test_supervisor: tests/test_supervisor.c
 test: test-supervisor
 test-supervisor: $(BUILD)/test_supervisor $(BUILD)/supervisor $(BUILD)/capture $(BUILD)/store
 	./$(BUILD)/test_supervisor $(BUILD)
+
+# The supervisor under valgrind inside its own test (the children run
+# natively), and the test itself under valgrind.
+.PHONY: memcheck-supervisor
+memcheck: memcheck-supervisor
+memcheck-supervisor: $(BUILD)/test_supervisor $(BUILD)/supervisor $(BUILD)/capture $(BUILD)/store
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_supervisor $(BUILD) --valgrind

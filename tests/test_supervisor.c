@@ -10,7 +10,11 @@
  * Not covered here (too slow for `make test`): the 60 s periodic heartbeat,
  * the backoff reset after a 60 s run, and SIGKILL after the 5 s grace.
  *
- * usage: test_supervisor <build-dir>   (where supervisor, capture, store are) */
+ * With --valgrind the supervisor itself runs under valgrind (its children
+ * run natively), and any memory error or leak makes it exit 99, which fails
+ * the exit-0 check. `make memcheck` uses this.
+ *
+ * usage: test_supervisor <build-dir> [--valgrind] */
 #define _GNU_SOURCE
 
 #include <dirent.h>
@@ -21,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -41,6 +46,7 @@ static char g_tmp[64];   /* holds sup.log and data/ */
 static char g_data[96];
 static char g_log[96];
 static char g_buf[1 << 16]; /* the log as last read */
+static int g_valgrind;      /* run the supervisor under valgrind */
 
 static int64_t now_ms(void)
 {
@@ -154,13 +160,19 @@ static int alive(pid_t pid)
     return pid > 0 && kill(pid, 0) == 0;
 }
 
-/* Count fds >= 3 of `pid`, and how many of those are pipes. */
+/* Count fds >= 3 of `pid`, and how many of those are pipes. Under
+ * --valgrind, fds in the range valgrind reserves for itself at the top of
+ * the soft limit are not the supervisor's and are skipped. */
 static void count_fds(pid_t pid, int *extra, int *pipes)
 {
     char dir[64], link[384], target[256];
     DIR *d;
     struct dirent *e;
+    long top = -1;
+    struct rlimit rl;
 
+    if (g_valgrind && getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY)
+        top = (long)rl.rlim_cur - 16;
     *extra = *pipes = 0;
     snprintf(dir, sizeof dir, "/proc/%ld/fd", (long)pid);
     d = opendir(dir);
@@ -170,7 +182,7 @@ static void count_fds(pid_t pid, int *extra, int *pipes)
         return;
     }
     while ((e = readdir(d)) != NULL) {
-        if (e->d_name[0] == '.' || atoi(e->d_name) < 3 || atoi(e->d_name) == dirfd(d))
+        if (e->d_name[0] == '.' || atoi(e->d_name) < 3 || (top > 0 && atoi(e->d_name) >= top))
             continue;
         snprintf(link, sizeof link, "%s/%s", dir, e->d_name);
         ssize_t n = readlink(link, target, sizeof target - 1);
@@ -199,7 +211,17 @@ static pid_t spawn_supervisor(const char *const args[])
             _exit(126);
         close(in);
         close(err);
-        execv(g_sup, (char *const *)args);
+        if (g_valgrind) {
+            const char *vg[32] = { "valgrind", "--error-exitcode=99", "--leak-check=full",
+                                   "--errors-for-leak-kinds=definite,indirect", "-q" };
+            size_t n = 5;
+            for (size_t i = 0; args[i] != NULL && n < 31; i++)
+                vg[n++] = args[i];
+            vg[n] = NULL;
+            execvp("valgrind", (char *const *)vg);
+        } else {
+            execv(g_sup, (char *const *)args);
+        }
         _exit(127);
     }
     return pid;
@@ -333,8 +355,10 @@ static void test_usage(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fprintf(stderr, "usage: test_supervisor <build-dir>\n");
+    if (argc == 3 && strcmp(argv[2], "--valgrind") == 0)
+        g_valgrind = 1;
+    else if (argc != 2) {
+        fprintf(stderr, "usage: test_supervisor <build-dir> [--valgrind]\n");
         return 2;
     }
     snprintf(g_sup, sizeof g_sup, "%s/supervisor", argv[1]);
