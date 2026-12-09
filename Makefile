@@ -155,3 +155,11 @@ memcheck-stored: $(BUILD)/test_stored $(BUILD)/store $(BUILD)/capture
 	./$(BUILD)/capture --sensor bme280 --fake --binary --interval-ms 1 --count 50 2>/dev/null | \
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/store --sensor bme280 --dir $$d; \
 	rc=$$?; rm -rf $$d; exit $$rc
+
+# The supervisor: one capture | store pipeline per sensor. It execs the
+# capture and store binaries that sit beside it in $(BUILD).
+all: $(BUILD)/supervisor
+
+$(BUILD)/supervisor: src/supervisor/supervisor.c src/capture/log.c src/capture/log.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ src/supervisor/supervisor.c src/capture/log.c
