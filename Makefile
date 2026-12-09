@@ -155,3 +155,18 @@ memcheck-stored: $(BUILD)/test_stored $(BUILD)/store $(BUILD)/capture
 	./$(BUILD)/capture --sensor bme280 --fake --binary --interval-ms 1 --count 50 2>/dev/null | \
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/store --sensor bme280 --dir $$d; \
 	rc=$$?; rm -rf $$d; exit $$rc
+
+# --- sensor readouts (src/capture): pure decoding, no hardware ---
+.PHONY: test-mlx90614 memcheck-mlx90614
+
+$(BUILD)/test_mlx90614: tests/test_mlx90614.c src/capture/mlx90614.c $(CAPTURE_HDR)
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ tests/test_mlx90614.c src/capture/mlx90614.c
+
+test: test-mlx90614
+test-mlx90614: $(BUILD)/test_mlx90614
+	./$(BUILD)/test_mlx90614
+
+memcheck: memcheck-mlx90614
+memcheck-mlx90614: $(BUILD)/test_mlx90614
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_mlx90614
