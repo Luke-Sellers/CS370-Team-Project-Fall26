@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "bme280.h"
+#include "i2c_stub.h"
 
 static int failures;
 
@@ -60,6 +61,15 @@ static void expect(const struct bme280_calib *c, uint32_t adc_t, uint32_t adc_h,
                 rc, (long)want_t, (long)want_h);
         failures++;
     }
+}
+
+/* Index of the first logged write of val to reg at or after from, or -1. */
+static int find_write(uint8_t reg, uint8_t val, int from)
+{
+    for (int i = from; i < stub.nlog; i++)
+        if (stub.log[i].op == 'w' && stub.log[i].reg == reg && stub.log[i].val == val)
+            return i;
+    return -1;
 }
 
 #define EXPECT(adc_t, adc_h, rc, t, h) expect(&cal, adc_t, adc_h, rc, t, h, __LINE__)
@@ -150,6 +160,55 @@ int main(void)
             }
         }
         CHECK(bad == 0);
+    }
+
+    /* Port, against the stub: a healthy BME280 at 0x76 with the trim
+     * above, measuring the B1/B4 raw values. */
+    {
+        struct bme280_dev dev;
+        int32_t t = 0, h = 0;
+
+        stub_reset();
+        stub_bme_power_on(0x76, cal_lo, cal_hi);
+        stub.bme_adc_t = 519888;
+        stub.bme_adc_h = 30000;
+
+        CHECK(bme280_init(100, &dev, 0x76) == 0);
+        CHECK(dev.addr == 0x76 && dev.cal.T1 == 27504 && dev.cal.H4 == 313);
+        /* Soft reset first; config while asleep; ctrl_hum before ctrl_meas. */
+        int rst = find_write(0xE0, 0xB6, 0);
+        int cfg = find_write(0xF5, 0x00, 0);
+        int hum = find_write(0xF2, 0x01, 0);
+        int meas = find_write(0xF4, 0x00, 0);
+        CHECK(rst >= 0 && cfg > rst && hum > rst && meas > hum);
+
+        stub.nlog = 0;
+        CHECK(bme280_read(100, &dev, &t, &h) == 0);
+        CHECK(t == 2508 && h == 5588);
+        hum = find_write(0xF2, 0x01, 0);
+        meas = find_write(0xF4, 0x21, 0); /* T x1, P skipped, forced */
+        CHECK(hum >= 0 && meas > hum);
+        /* The data comes from one 8-byte burst, after the trigger. */
+        CHECK(stub.nlog > 0 && stub.log[stub.nlog - 1].op == 'r' &&
+              stub.log[stub.nlog - 1].reg == 0xF7 && stub.log[stub.nlog - 1].len == 8 &&
+              stub.nlog - 1 > meas);
+        for (int i = 0; i < stub.nlog; i++)
+            CHECK(stub.log[i].ok);
+
+        /* A second reading after the scene changes: B2/B6. */
+        stub.bme_adc_t = 415148;
+        stub.bme_adc_h = 36000;
+        CHECK(bme280_read(100, &dev, &t, &h) == 0);
+        CHECK(t == -786 && h == 8259);
+    }
+
+    /* Nothing at the address: init fails with the kernel's NACK errno. */
+    {
+        struct bme280_dev dev;
+
+        stub_reset();
+        errno = 0;
+        CHECK(bme280_init(100, &dev, 0x76) == -1 && errno == ENXIO);
     }
 
     if (failures == 0)

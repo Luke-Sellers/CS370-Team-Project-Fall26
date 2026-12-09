@@ -34,8 +34,9 @@ int bme280_parse_calib(const uint8_t lo[26], const uint8_t hi[7], struct bme280_
 int bme280_compensate(const struct bme280_calib *c, const uint8_t raw[8], int32_t *temp_centi,
                       int32_t *rh_centi);
 
-/* Check the chip ID, then (next step) read calibration and configure the
- * sensor. Returns 0, or -1 with errno set and a message on stderr. */
+/* Check the chip ID, soft-reset, read calibration and configure the
+ * sensor for forced mode. Returns 0, or -1 with errno set and a message
+ * on stderr. */
 int bme280_init(int fd, struct bme280_dev *dev, uint8_t addr);
 
 /* One reading: temperature in 0.01 C, humidity in 0.01 %RH.

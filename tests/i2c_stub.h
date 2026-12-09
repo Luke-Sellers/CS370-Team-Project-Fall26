@@ -18,6 +18,17 @@ struct stub_xfer {
 };
 
 struct stub_bus {
+    /* BME280: a 256-byte register file, reads auto-increment. Writing
+     * 0xB6 to 0xE0 resets it. A forced-mode write to 0xF4 measures
+     * bme_adc_t/bme_adc_h at once, skipping humidity unless ctrl_hum
+     * (0xF2) was already set, as the chip does. */
+    int bme_present;
+    uint8_t bme_addr;
+    uint8_t bme[256];
+    uint32_t bme_adc_t, bme_adc_h;
+    int bme_stuck_measuring; /* status bit 3 never clears */
+    int bme_stuck_im_update; /* status bit 0 never clears */
+
     /* MLX90614: each RAM register reads back as [LSB, MSB, PEC]. */
     int mlx_present;
     uint8_t mlx_addr;
@@ -39,5 +50,11 @@ extern struct stub_bus stub;
 
 /* No devices, no faults, empty log. */
 void stub_reset(void);
+
+/* A BME280 at addr, freshly powered: chip ID 0x60, this trim at
+ * 0x88..0xA1 and 0xE1..0xE7, every other register at its reset value.
+ * Calling it again simulates a power blip: the trim survives, the
+ * configuration does not. */
+void stub_bme_power_on(uint8_t addr, const uint8_t lo[26], const uint8_t hi[7]);
 
 #endif

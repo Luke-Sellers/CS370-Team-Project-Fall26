@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #define ADC_T_SKIPPED 0x80000 /* data registers' reset value: not measured */
 #define ADC_H_SKIPPED 0x8000
@@ -71,15 +72,66 @@ int bme280_compensate(const struct bme280_calib *c, const uint8_t raw[8], int32_
     return 0;
 }
 
+/* Registers and values, datasheet section 5. */
+#define REG_CALIB_LO   0x88 /* 0x88..0xA1 */
+#define REG_CALIB_HI   0xE1 /* 0xE1..0xE7 */
+#define REG_RESET      0xE0
+#define REG_CTRL_HUM   0xF2
+#define REG_STATUS     0xF3
+#define REG_CTRL_MEAS  0xF4
+#define REG_CONFIG     0xF5
+#define REG_DATA       0xF7 /* 0xF7..0xFE */
+#define RESET_WORD     0xB6
+#define STATUS_MEASURING 0x08
+#define STATUS_IM_UPDATE 0x01
+#define CTRL_HUM_X1      0x01 /* humidity oversampling x1 */
+#define CTRL_MEAS_FORCED 0x21 /* temperature x1, pressure skipped, forced mode */
+
+static void sleep_ms(long ms)
+{
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+    /* EINTR (a stop signal) only shortens the wait; every wait here is
+     * followed by a bounded status poll, so the result is not needed. */
+    (void)nanosleep(&ts, NULL);
+}
+
+/* Wait first_ms, then poll the status register every 1 ms until mask
+ * clears, at most tries reads. Returns 0, or -1 with errno set:
+ * ETIMEDOUT if the bit never cleared. */
+static int wait_status(int fd, uint8_t addr, uint8_t mask, long first_ms, int tries)
+{
+    uint8_t st;
+
+    sleep_ms(first_ms);
+    for (int i = 0; i < tries; i++) {
+        if (i2c_read_reg(fd, addr, REG_STATUS, &st, 1) < 0)
+            return -1;
+        if (!(st & mask))
+            return 0;
+        sleep_ms(1);
+    }
+    errno = ETIMEDOUT;
+    return -1;
+}
+
+/* Say why init failed and return -1, keeping errno for capture's log. */
+static int init_fail(uint8_t addr, const char *what)
+{
+    int e = errno;
+    fprintf(stderr, "bme280: %s at 0x%02x: %s\n", what, addr, strerror(e));
+    errno = e;
+    return -1;
+}
+
 int bme280_init(int fd, struct bme280_dev *dev, uint8_t addr)
 {
     uint8_t id = 0;
+    uint8_t lo[26], hi[7];
+    int rc;
 
     dev->addr = addr;
-    if (i2c_read_reg(fd, addr, BME280_REG_CHIP_ID, &id, 1) < 0) {
-        fprintf(stderr, "bme280: no response at 0x%02x: %s\n", addr, strerror(errno));
-        return -1;
-    }
+    if (i2c_read_reg(fd, addr, BME280_REG_CHIP_ID, &id, 1) < 0)
+        return init_fail(addr, "no response");
     if (id != BME280_CHIP_ID) {
         fprintf(stderr, "bme280: chip ID 0x%02x, expected 0x%02x%s\n", id, BME280_CHIP_ID,
                 id == 0x58 ? " (this is a BMP280: no humidity sensor)" : "");
@@ -87,19 +139,51 @@ int bme280_init(int fd, struct bme280_dev *dev, uint8_t addr)
         return -1;
     }
 
-    /* TODO(next step): read calibration 0x88..0xA1 and 0xE1..0xE7,
-     * write ctrl_hum (0xF2) BEFORE ctrl_meas (0xF4). */
+    /* Soft reset: a sensor plugged back in may hold any configuration.
+     * The chip needs 2 ms to start, then copies its trim from NVM. */
+    if (i2c_write_reg(fd, addr, REG_RESET, RESET_WORD) < 0 ||
+        wait_status(fd, addr, STATUS_IM_UPDATE, 2, 10) < 0)
+        return init_fail(addr, "soft reset failed");
+
+    if (i2c_read_reg(fd, addr, REG_CALIB_LO, lo, sizeof lo) < 0 ||
+        i2c_read_reg(fd, addr, REG_CALIB_HI, hi, sizeof hi) < 0)
+        return init_fail(addr, "calibration read failed");
+    rc = bme280_parse_calib(lo, hi, &dev->cal);
+    if (rc < 0) {
+        errno = -rc;
+        return init_fail(addr, "calibration is all 0x00 or 0xFF");
+    }
+
+    /* config is only writable in sleep mode, where reset left the chip.
+     * ctrl_hum takes effect at the next ctrl_meas write, so it goes first. */
+    if (i2c_write_reg(fd, addr, REG_CONFIG, 0x00) < 0 ||
+        i2c_write_reg(fd, addr, REG_CTRL_HUM, CTRL_HUM_X1) < 0 ||
+        i2c_write_reg(fd, addr, REG_CTRL_MEAS, 0x00) < 0)
+        return init_fail(addr, "configuration failed");
     return 0;
 }
 
 int bme280_read(int fd, const struct bme280_dev *dev, int32_t *temp_centi, int32_t *rh_centi)
 {
-    (void)fd;
-    (void)dev;
-    (void)temp_centi;
-    (void)rh_centi;
-    /* TODO(next step): trigger a measurement, read raw 0xF7..0xFE,
-     * apply the Bosch integer compensation formulas. */
-    errno = ENOSYS;
-    return -1;
+    uint8_t raw[8];
+    int32_t t, h;
+    int rc;
+
+    /* ctrl_hum on every reading too: a chip that browned out comes back
+     * with humidity skipped, and this puts it back before the trigger.
+     * Worst case measurement is 6.4 ms; give up after about 50 ms.
+     * One burst read keeps T and H from the same measurement. */
+    if (i2c_write_reg(fd, dev->addr, REG_CTRL_HUM, CTRL_HUM_X1) < 0 ||
+        i2c_write_reg(fd, dev->addr, REG_CTRL_MEAS, CTRL_MEAS_FORCED) < 0 ||
+        wait_status(fd, dev->addr, STATUS_MEASURING, 7, 44) < 0 ||
+        i2c_read_reg(fd, dev->addr, REG_DATA, raw, sizeof raw) < 0)
+        return -1;
+    rc = bme280_compensate(&dev->cal, raw, &t, &h);
+    if (rc < 0) {
+        errno = -rc;
+        return -1;
+    }
+    *temp_centi = t;
+    *rh_centi = h;
+    return 0;
 }
