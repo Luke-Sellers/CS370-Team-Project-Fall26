@@ -22,7 +22,7 @@ is written.
 **Evidence.** The dmesg, i2cdetect, timing capture, or test output that
 settled it. Not a description of evidence.
 
-**Outcome.** The commit landed in an .
+**Outcome.** The commit landed.
 
 ## Episode 2 -- 10/27 -- Explore session for the storage layer
 
@@ -200,14 +200,28 @@ Plan 3 (Claude Code):
 
 **What came back.** For the MLX tests it wrote stubs that compile but return wrong values, ran the tests and showed them failing, then implemented. For the fault tests, which passed first time, it broke the drivers four ways in a throwaway copy (no PEC retry, wrong register write order, writing a result before checking it, a status poll that never gives up).
 
-**My judgment.** Agent proposed the mutation checks. All four mutants were caught though. One printed nothing at first, which meant the build had failed, and it fixed that and re-ran. It also noticed make asan doesn't fail on undefined behaviour (no -fno-sanitize-recover), but left it alone because the Makefile is shared.
+**My judgment.** Agent proposed the mutation checks. All four mutants were caught though. One printed nothing at first which means that the build had failed. It then fixed that and re-ran. It also noticed make asan doesn't fail on undefined behaviour (no -fno-sanitize-recover), but left it alone because the Makefile is shared.
 
 **Evidence.** FAIL tests/test_mlx90614.c:46: mlx90614_pec(check, 9) == 0xF4
 FAIL tests/test_mlx90614.c:52: decode(0x5a, 0x07, d2 3a 30) = -38/-999999, want 0/2801
 ...
 As expected, 14 checks fail.
 
-**Outcome.** Five commits on luke/readouts, 8c7efae to 483e4c0. make, make test, make asan and make memcheck all passed (in a Debian arm64 container, gcc 12). Nothing has run on a real Pi yet
+**Outcome.** Five commits on luke/readouts, 8c7efae to 483e4c0. make, make test, make asan and make memcheck all passed (in a Debian arm64 container, gcc 12).
+
+## Episode 6 -- 12/8 -- Test first and break code on purpose
+
+**Context.** 
+
+**What I asked.** 
+
+**What came back.** 
+
+**My judgment.** 
+
+**Evidence.** 
+
+**Outcome.** 
 
 
 ---
