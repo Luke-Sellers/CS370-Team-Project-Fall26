@@ -257,5 +257,24 @@ As expected, 14 checks fail.
 
 **Outcome.** I marked this as a valid concern and let ricky know
 
+## Episode 7 -- <12/9> -- review of rickys pr
+
+**Context.** Review rickys code for M5 to make sure that it runs properly and design.md as well as readme are updated
+
+**What I asked.** First I asked claude to "do a comprehensive review of PR #5 from ricky and
+report on any gaps that there may be." Then in plan mode I had it plan five fixes as slices, tests first, one commit for each, and make tests run on each. 
+
+**What came back.** A "request changes" review with 12 findings. The most notable ones were a hung process is never detected, though DESIGN.md promises a watchdog. stop_pipeline signals capture and store
+together and store quits on the signal without draining the pipe, so records are lost. And log_msg writes lines in pieces so lines from five processes interleave. Also vacuous tests, a placeholder make soakcheck, stale docs.
+
+**My judgment.** I agreed with the implementationof a watchdog since our design document promised it. I also approved the other two fixes so that no records are lost and processes dont interleave
+
+**Evidence.** test_log failed on the old code: 3985 of 4000 lines split across 8 processes, and passed after. The review's first loss number (22 records lost) came from garbled logs which were re-measured with clean logs, 13 of 40 stops lost records (1 to 134 each) at a 1 ms interval before the fix, 0 of
+40 after. The slice 2 test's counts matched even on the unfixed code and went red only on store stopping by signal. The new tests also exposed two flaws in the existing harness (a stale log, and a first-heartbeat check that failed 2 runs in 3 under valgrind) and both were fixed by making the tests stricter.
+Slice 5 (soak checker) has no failing-first run. Everything ran on synthetic data in Docker, nothing on the Pi.
+
+
+**Outcome.** The M5 code was updated along with the design document and the readme, the commit landed.
+
 
 ---
