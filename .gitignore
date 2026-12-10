@@ -9,3 +9,5 @@ __pycache__/
 *.pyc
 data/
 .DS_Store
+term.mp4
+demo-data/

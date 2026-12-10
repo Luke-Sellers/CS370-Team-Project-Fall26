@@ -47,6 +47,40 @@ for LEN samples, to rehearse fault handling:
 
     ./build/capture --sensor bme280 --fake --interval-ms 500 --fake-drop 10:5
 
+## Install on the Pi (systemd)
+
+`deploy/moldwatch.service` runs the supervisor, which runs capture | store
+for both sensors and restarts a pipeline that dies. systemd restarts the
+supervisor itself if it ever exits. Data goes to /var/lib/moldwatch;
+every log line goes to the journal.
+
+I2C must be enabled first, which also creates the `i2c` group that the
+service runs in. Check that both sensors answer:
+
+    sudo raspi-config nonint do_i2c 0    # enable I2C (or: raspi-config, Interface Options)
+    ls -l /dev/i2c-1                     # group should be i2c
+    i2cdetect -y 1                       # expect 76 or 77 (BME280) and 5a (MLX90614)
+
+Build and install. The supervisor finds capture and store next to itself,
+so all three go in one directory:
+
+    make
+    sudo install -d /usr/local/lib/moldwatch
+    sudo install -m 0755 build/supervisor build/capture build/store /usr/local/lib/moldwatch/
+    sudo useradd --system --no-create-home --shell /usr/sbin/nologin moldwatch
+    sudo install -m 0644 deploy/moldwatch.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now moldwatch
+
+Check it and follow the log:
+
+    systemctl status moldwatch
+    journalctl -u moldwatch -f           # supervisor, capture and store lines, with heartbeats
+
+To upgrade, rebuild, run the `install -m 0755` line again, then
+`sudo systemctl restart moldwatch`. To stop: `sudo systemctl stop moldwatch`
+(the supervisor stops both pipelines cleanly; recorded data is kept).
+
 ## Network
 
 The product makes no network calls. Nothing under src/ opens a socket.
