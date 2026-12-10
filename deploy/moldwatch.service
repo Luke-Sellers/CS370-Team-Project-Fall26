@@ -14,8 +14,9 @@ ExecStart=/usr/local/lib/moldwatch/supervisor --dir /var/lib/moldwatch
 Restart=always
 RestartSec=5
 
-# Stop: SIGTERM goes to the supervisor only, which stops the pipelines in
-# order (SIGKILL after its own 5 s grace). Anything still alive after
+# Stop: SIGTERM goes to the supervisor only, which stops each capture and
+# lets its store drain the pipe and exit (escalating to SIGKILL within at
+# most 10 s of its own). Anything still alive after
 # TimeoutStopSec gets SIGKILL from systemd.
 KillMode=mixed
 KillSignal=SIGTERM

@@ -265,6 +265,13 @@ static long kill_and_check(const char *role, pid_t victim, pid_t partner, long d
     snprintf(needle, sizeof needle, "bme280: %s pid=%ld killed by signal 9", role, (long)victim);
     long off = wait_line(needle, from, 5000, NULL, 0);
     CHECK(off > 0);
+    if (strcmp(role, "capture") == 0) {
+        /* Its store is not signalled: it reads the pipe to EOF and stops on
+         * its own, so no record capture wrote is dropped. */
+        snprintf(needle, sizeof needle, "store[%ld] bme280: stop reason=input closed exit=0",
+                 (long)partner);
+        CHECK(wait_line(needle, from, 10000, NULL, 0) > 0);
+    }
     snprintf(needle, sizeof needle, "bme280: restart in %ld s", delay_s);
     off = wait_line(needle, from, 10000, NULL, 0);
     CHECK(off > 0);
@@ -340,6 +347,117 @@ stop:
         fprintf(stderr, "---- supervisor log ----\n%s", g_buf);
 }
 
+/* From the last "<prog>[pid] <sensor>: stop reason=R exit=E records=N" line
+ * in g_buf: N, or -1 if there is none. R is copied to `reason`. */
+static long stop_records(const char *prog, const char *sensor, char *reason, size_t rn)
+{
+    char needle[64];
+    const char *line = NULL;
+    long records = -1;
+
+    snprintf(needle, sizeof needle, "] %s: stop reason=", sensor);
+    reason[0] = '\0';
+    for (const char *p = g_buf; (p = strstr(p, needle)) != NULL; p++) {
+        const char *bol = p;
+        while (bol > g_buf && bol[-1] != '\n')
+            bol--;
+        const char *who = strstr(bol, " ");
+        size_t plen = strlen(prog);
+        if (who != NULL && strncmp(who + 1, prog, plen) == 0 && who[1 + plen] == '[')
+            line = p + strlen(needle);
+    }
+    if (line == NULL)
+        return -1;
+    const char *eol = strchr(line, '\n');
+    size_t len = eol ? (size_t)(eol - line) : strlen(line);
+    const char *x = strstr(line, " exit=");
+    if (x != NULL && (size_t)(x - line) < len)
+        snprintf(reason, rn, "%.*s", (int)(x - line), line);
+    const char *r = strstr(line, " records=");
+    if (r != NULL && (size_t)(r - line) < len)
+        records = strtol(r + 9, NULL, 10);
+    return records;
+}
+
+/* Records on disk for `sensor` in `dir`: every segment's size less its
+ * 32-byte header, in 32-byte records. -1 if a size is not whole records. */
+static long disk_records(const char *dir, const char *sensor)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    size_t slen = strlen(sensor);
+    long total = 0;
+
+    if (d == NULL) {
+        perror(dir);
+        return -1;
+    }
+    while ((e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        struct stat sb;
+        if (n < slen + 7 || strncmp(e->d_name, sensor, slen) != 0 || e->d_name[slen] != '.' ||
+            strcmp(e->d_name + n - 6, ".mwlog") != 0)
+            continue;
+        if (fstatat(dirfd(d), e->d_name, &sb, 0) < 0) {
+            perror(e->d_name);
+            total = -1;
+            break;
+        }
+        if (sb.st_size < 32 || (sb.st_size - 32) % 32 != 0) {
+            total = -1;
+            break;
+        }
+        total += (long)((sb.st_size - 32) / 32);
+    }
+    closedir(d);
+    return total;
+}
+
+/* A stop loses nothing: at a 1 ms interval, every record capture sent is
+ * stored, by store's count and by the bytes on disk. The supervisor stops
+ * capture; store reads the pipe to EOF and stops on its own. */
+static void test_drain(void)
+{
+    static const char *const sensors[] = { "bme280", "mlx90614" };
+
+    for (int run = 0; run < 3; run++) {
+        char dir[128];
+        pid_t c, s;
+
+        snprintf(dir, sizeof dir, "%s/drain%d", g_tmp, run);
+        if (mkdir(dir, 0755) < 0) {
+            perror(dir);
+            failures++;
+            return;
+        }
+        const char *args[] = { g_sup, "--dir", dir, "--fake", "--interval-ms", "1", NULL };
+        pid_t sup = spawn_supervisor(args);
+        CHECK(wait_started("bme280", 0, &c, &s) > 0);
+        CHECK(wait_started("mlx90614", 0, &c, &s) > 0);
+        sleep_ms(2000);
+        CHECK(kill(sup, SIGTERM) == 0);
+        CHECK(wait_exit(sup, 15000) == 0);
+        read_log();
+
+        for (size_t i = 0; i < 2; i++) {
+            char creason[32], sreason[32];
+            long sent = stop_records("capture", sensors[i], creason, sizeof creason);
+            long stored = stop_records("store", sensors[i], sreason, sizeof sreason);
+            long disk = disk_records(dir, sensors[i]);
+
+            if (sent <= 0 || stored != sent || disk != sent || strcmp(sreason, "input closed"))
+                fprintf(stderr, "drain run %d %s: sent=%ld (%s) stored=%ld (%s) on disk=%ld\n",
+                        run, sensors[i], sent, creason, stored, sreason, disk);
+            CHECK(sent > 0);
+            CHECK(stored == sent);
+            CHECK(disk == sent);
+            CHECK(strcmp(creason, "signal") == 0);
+            CHECK(strcmp(sreason, "input closed") == 0); /* EOF, not a signal */
+        }
+        rm_dir(dir);
+    }
+}
+
 static void test_usage(void)
 {
     const char *none[] = { g_sup, NULL };
@@ -379,6 +497,7 @@ int main(int argc, char **argv)
     }
 
     test_restart_cycle();
+    test_drain();
     test_usage();
 
     rm_dir(g_data);

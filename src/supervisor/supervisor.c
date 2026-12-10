@@ -7,7 +7,11 @@
  * with capture and store found next to this executable.
  *
  * A pipeline is one unit: when either process exits, the other is stopped
- * (SIGTERM, SIGKILL after 5 s), both are reaped, and the pair is started
+ * and both are reaped. Stopping drains, it does not cut: only capture gets
+ * SIGTERM, and store reads the pipe to EOF and exits by itself, so every
+ * record capture wrote is stored. 5 s later a capture still running gets
+ * SIGKILL and a store still running gets SIGTERM; 5 s after that, a store
+ * still running gets SIGKILL. Then the pair is started
  * again after a backoff of 1 s doubling to 30 s, back to 1 s once the
  * pipeline has run for 60 s. One pipeline never touches the other. On
  * SIGTERM or SIGINT every child is stopped and the supervisor exits 0.
@@ -39,7 +43,7 @@
 enum { EXIT_USAGE = 1, EXIT_SETUP = 4 };
 enum { EXIT_EXEC = 127 }; /* a child that could not become capture/store */
 
-#define GRACE_MS     5000L  /* SIGTERM -> SIGKILL */
+#define GRACE_MS     5000L  /* each step of a stop: see stop_pipeline */
 #define HEARTBEAT_MS 60000L
 #define BACKOFF_MIN_S 1L
 #define BACKOFF_MAX_S 30L
@@ -54,9 +58,10 @@ struct opts {
 struct pipeline {
     const char *sensor;
     pid_t cap, sto;  /* -1 = not running (never signalled once reaped) */
-    int stopping;    /* coming down: SIGTERM sent to whatever is left */
-    int killed;      /* SIGKILL sent */
-    int64_t kill_at; /* monotonic ms: SIGKILL survivors after this */
+    int stopping;    /* coming down: SIGTERM sent to capture */
+    int stage;       /* 0 capture SIGTERMed, 1 capture SIGKILLed and store
+                        SIGTERMed, 2 store SIGKILLed: nothing left to send */
+    int64_t next_at; /* monotonic ms: take the next stage after this */
     int waiting;     /* both reaped, restart scheduled */
     int64_t restart_at;
     int64_t started_at;
@@ -226,16 +231,43 @@ static void send_sig(const struct pipeline *p, const char *role, pid_t pid, int 
                 strerror(errno));
 }
 
-/* SIGTERM whatever is still running and arm the SIGKILL deadline. */
+/* Stop by draining: SIGTERM capture only. Its exit closes the pipe, and
+ * store reads every record left in it, sees EOF and exits 0. Signalling
+ * store now would make it quit with records still unread in the pipe. */
 static void stop_pipeline(struct pipeline *p, int64_t now)
 {
     if (p->stopping)
         return;
     send_sig(p, "capture", p->cap, SIGTERM);
-    send_sig(p, "store", p->sto, SIGTERM);
     p->stopping = 1;
-    p->killed = 0;
-    p->kill_at = now + GRACE_MS;
+    p->stage = 0;
+    p->next_at = now + GRACE_MS;
+}
+
+/* A stop's grace ran out with something still running: escalate. */
+static void escalate(struct pipeline *p, int64_t now)
+{
+    if (p->stage == 0) {
+        if (p->cap > 0) {
+            log_msg("%s: capture still running %ld ms after SIGTERM; sending SIGKILL",
+                    p->sensor, GRACE_MS);
+            send_sig(p, "capture", p->cap, SIGKILL);
+        }
+        if (p->sto > 0) {
+            log_msg("%s: store still running %ld ms after capture was stopped; sending SIGTERM",
+                    p->sensor, GRACE_MS);
+            send_sig(p, "store", p->sto, SIGTERM);
+        }
+        p->stage = 1;
+        p->next_at = now + GRACE_MS;
+    } else if (p->stage == 1) {
+        if (p->sto > 0) {
+            log_msg("%s: store still running %ld ms after SIGTERM; sending SIGKILL", p->sensor,
+                    GRACE_MS);
+            send_sig(p, "store", p->sto, SIGKILL);
+        }
+        p->stage = 2;
+    }
 }
 
 static void start_pipeline(struct pipeline *p, const struct opts *o, const sigset_t *orig,
@@ -259,7 +291,7 @@ static void start_pipeline(struct pipeline *p, const struct opts *o, const sigse
     cargv[n] = NULL;
 
     p->cap = p->sto = -1;
-    p->stopping = p->killed = p->waiting = 0;
+    p->stopping = p->stage = p->waiting = 0;
     p->started_at = now;
 
     if (pipe2(fds, O_CLOEXEC) < 0) {
@@ -469,9 +501,9 @@ int main(int argc, char **argv)
 
         for (size_t i = 0; i < nps; i++) {
             live += (ps[i].cap > 0) + (ps[i].sto > 0);
-            if (ps[i].stopping && !ps[i].killed && (ps[i].cap > 0 || ps[i].sto > 0) &&
-                ps[i].kill_at < wake)
-                wake = ps[i].kill_at;
+            if (ps[i].stopping && ps[i].stage < 2 && (ps[i].cap > 0 || ps[i].sto > 0) &&
+                ps[i].next_at < wake)
+                wake = ps[i].next_at;
             if (ps[i].waiting && !shutting_down && ps[i].restart_at < wake)
                 wake = ps[i].restart_at;
             if (ps[i].stopping && ps[i].cap < 0 && ps[i].sto < 0 && !shutting_down)
@@ -505,13 +537,8 @@ int main(int argc, char **argv)
 
         for (size_t i = 0; i < nps; i++) {
             struct pipeline *p = &ps[i];
-            if (p->stopping && !p->killed && now >= p->kill_at && (p->cap > 0 || p->sto > 0)) {
-                log_msg("%s: still running %ld ms after SIGTERM; sending SIGKILL", p->sensor,
-                        GRACE_MS);
-                send_sig(p, "capture", p->cap, SIGKILL);
-                send_sig(p, "store", p->sto, SIGKILL);
-                p->killed = 1;
-            }
+            if (p->stopping && p->stage < 2 && now >= p->next_at && (p->cap > 0 || p->sto > 0))
+                escalate(p, now);
             if (shutting_down)
                 continue;
             if (p->stopping && p->cap < 0 && p->sto < 0)
