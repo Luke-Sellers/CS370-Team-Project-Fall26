@@ -39,7 +39,7 @@ memcheck: $(BUILD)/capture $(BUILD)/test_record
 		--interval-ms 10 --count 20 --fake-drop 5:3 > /dev/null
 
 soakcheck:
-	@echo "soakcheck needs storage and the supervisor; not built yet"
+	python3 -I tools/soakcheck.py $(LOG)
 
 clean:
 	rm -rf build
@@ -155,6 +155,31 @@ memcheck-stored: $(BUILD)/test_stored $(BUILD)/store $(BUILD)/capture
 	./$(BUILD)/capture --sensor bme280 --fake --binary --interval-ms 1 --count 50 2>/dev/null | \
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/store --sensor bme280 --dir $$d; \
 	rc=$$?; rm -rf $$d; exit $$rc
+
+# The supervisor: one capture | store pipeline per sensor. It execs the
+# capture and store binaries that sit beside it in $(BUILD).
+all: $(BUILD)/supervisor
+
+$(BUILD)/supervisor: src/supervisor/supervisor.c src/capture/log.c src/capture/log.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ src/supervisor/supervisor.c src/capture/log.c
+
+.PHONY: test-supervisor
+
+$(BUILD)/test_supervisor: tests/test_supervisor.c
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_supervisor.c
+
+test: test-supervisor
+test-supervisor: $(BUILD)/test_supervisor $(BUILD)/supervisor $(BUILD)/capture $(BUILD)/store
+	./$(BUILD)/test_supervisor $(BUILD)
+
+# The supervisor under valgrind inside its own test (the children run
+# natively), and the test itself under valgrind.
+.PHONY: memcheck-supervisor
+memcheck: memcheck-supervisor
+memcheck-supervisor: $(BUILD)/test_supervisor $(BUILD)/supervisor $(BUILD)/capture $(BUILD)/store
+	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/test_supervisor $(BUILD) --valgrind
 
 # --- sensor readouts (src/capture): pure decoding, no hardware ---
 .PHONY: test-mlx90614 memcheck-mlx90614
@@ -281,3 +306,33 @@ memcheck-analysis-cli: $(BUILD)/test_analysis_cli $(BUILD)/mwanalyze $(BUILD)/st
 	./$(BUILD)/store --sensor bme280 --dir $$d 2>/dev/null && \
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/mwanalyze --dir $$d > /dev/null; \
 	rc=$$?; rm -rf $$d; exit $$rc
+
+# log_msg: each line reaches stderr in one write, so processes sharing one
+# stderr (the supervisor and its children) never split each other's lines.
+.PHONY: test-log memcheck-log
+
+$(BUILD)/test_log: tests/test_log.c src/capture/log.c src/capture/log.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ tests/test_log.c src/capture/log.c
+
+test: test-log
+test-log: $(BUILD)/test_log
+	./$(BUILD)/test_log
+
+memcheck: memcheck-log
+memcheck-log: $(BUILD)/test_log
+	valgrind --error-exitcode=1 --leak-check=full --trace-children=yes -q ./$(BUILD)/test_log
+
+# Soak-log check (tools/soakcheck.py): start, hourly heartbeats with RSS and
+# counts, an injected fault detected and recovered, an orderly stop.
+#   make soakcheck-log LOG=soak/run.log      (e.g. journalctl -u moldwatch -o cat)
+# Its tests run on generated SYNTHETIC logs plus one real --fake run.
+.PHONY: test-soakcheck soakcheck-log
+
+test: test-soakcheck
+test-soakcheck: $(BUILD)/supervisor $(BUILD)/capture $(BUILD)/store
+	python3 -I tools/test_soakcheck.py $(BUILD)
+
+soakcheck-log:
+	@test -n "$(LOG)" || { echo "usage: make soakcheck-log LOG=<soak log>"; exit 2; }
+	python3 -I tools/soakcheck.py $(LOG)

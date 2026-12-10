@@ -5,13 +5,13 @@ answers one question its user cannot answer today: how many hours a day
 does the bathroom ceiling stay wet enough for mold, and is the exhaust
 fan actually doing anything about it.
 
-See PROBLEM.md for the user and the problem. DESIGN.md (M2, Week 7)
-will carry the architecture.
+See PROBLEM.md for the user and the problem. DESIGN.md carries the
+architecture.
 
 ## Status
 
-M3 in progress. Capture runs end to end on synthetic data; the BME280
-and MLX90614 readouts are next. Storage (mechanism D) is in progress.
+Capture, storage, analysis CLI and supervisor are built and tested on
+synthetic data; live-sensor runs are pending hardware.
 
 ## Hardware
 
@@ -46,6 +46,48 @@ says mode=SYNTHETIC. `--fake-drop START:LEN` simulates the sensor failing
 for LEN samples, to rehearse fault handling:
 
     ./build/capture --sensor bme280 --fake --interval-ms 500 --fake-drop 10:5
+
+## Run the supervisor locally
+
+The supervisor runs one capture | store pipeline per sensor and restarts
+a pipeline that dies. With `--fake` both pipelines record synthetic data:
+
+    mkdir -p data
+    ./build/supervisor --dir data --fake --interval-ms 500
+
+## Install on the Pi (systemd)
+
+`deploy/moldwatch.service` runs the supervisor, which runs capture | store
+for both sensors and restarts a pipeline that dies. systemd restarts the
+supervisor itself if it ever exits. Data goes to /var/lib/moldwatch;
+every log line goes to the journal.
+
+I2C must be enabled first, which also creates the `i2c` group that the
+service runs in. Check that both sensors answer:
+
+    sudo raspi-config nonint do_i2c 0    # enable I2C (or: raspi-config, Interface Options)
+    ls -l /dev/i2c-1                     # group should be i2c
+    i2cdetect -y 1                       # expect 76 or 77 (BME280) and 5a (MLX90614)
+
+Build and install. The supervisor finds capture and store next to itself,
+so all three go in one directory:
+
+    make
+    sudo install -d /usr/local/lib/moldwatch
+    sudo install -m 0755 build/supervisor build/capture build/store /usr/local/lib/moldwatch/
+    sudo useradd --system --no-create-home --shell /usr/sbin/nologin moldwatch
+    sudo install -m 0644 deploy/moldwatch.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now moldwatch
+
+Check it and follow the log:
+
+    systemctl status moldwatch
+    journalctl -u moldwatch -f           # supervisor, capture and store lines, with heartbeats
+
+To upgrade, rebuild, run the `install -m 0755` line again, then
+`sudo systemctl restart moldwatch`. To stop: `sudo systemctl stop moldwatch`
+(the supervisor stops both pipelines cleanly; recorded data is kept).
 
 ## Network
 

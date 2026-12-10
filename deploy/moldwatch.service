@@ -1,0 +1,44 @@
+# moldwatch -- bathroom mold-risk monitor. Install steps: README.md.
+#
+# Runs the supervisor, which runs capture | store for each sensor. The
+# supervisor finds capture and store next to itself, so all three binaries
+# live in /usr/local/lib/moldwatch.
+
+[Unit]
+Description=moldwatch bathroom mold-risk monitor
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/moldwatch/supervisor --dir /var/lib/moldwatch
+Restart=always
+RestartSec=5
+
+# Stop: SIGTERM goes to the supervisor only, which stops each capture and
+# lets its store drain the pipe and exit (escalating to SIGKILL within at
+# most 10 s of its own). Anything still alive after
+# TimeoutStopSec gets SIGKILL from systemd.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+# Every log line (supervisor, capture, store) goes to stderr -> the journal.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=moldwatch
+
+# Unprivileged; the i2c group gives /dev/i2c-1. StateDirectory creates
+# /var/lib/moldwatch owned by this user before ExecStart.
+User=moldwatch
+Group=moldwatch
+SupplementaryGroups=i2c
+StateDirectory=moldwatch
+StateDirectoryMode=0750
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
