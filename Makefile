@@ -39,7 +39,7 @@ memcheck: $(BUILD)/capture $(BUILD)/test_record
 		--interval-ms 10 --count 20 --fake-drop 5:3 > /dev/null
 
 soakcheck:
-	@echo "soakcheck needs storage and the supervisor; not built yet"
+	python3 -I tools/soakcheck.py $(LOG)
 
 clean:
 	rm -rf build
