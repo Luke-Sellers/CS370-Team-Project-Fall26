@@ -5,13 +5,13 @@ answers one question its user cannot answer today: how many hours a day
 does the bathroom ceiling stay wet enough for mold, and is the exhaust
 fan actually doing anything about it.
 
-See PROBLEM.md for the user and the problem. DESIGN.md (M2, Week 7)
-will carry the architecture.
+See PROBLEM.md for the user and the problem. DESIGN.md carries the
+architecture.
 
 ## Status
 
-M3 in progress. Capture runs end to end on synthetic data; the BME280
-and MLX90614 readouts are next. Storage (mechanism D) is in progress.
+Capture, storage, analysis CLI and supervisor are built and tested on
+synthetic data; live-sensor runs are pending hardware.
 
 ## Hardware
 
@@ -46,6 +46,14 @@ says mode=SYNTHETIC. `--fake-drop START:LEN` simulates the sensor failing
 for LEN samples, to rehearse fault handling:
 
     ./build/capture --sensor bme280 --fake --interval-ms 500 --fake-drop 10:5
+
+## Run the supervisor locally
+
+The supervisor runs one capture | store pipeline per sensor and restarts
+a pipeline that dies. With `--fake` both pipelines record synthetic data:
+
+    mkdir -p data
+    ./build/supervisor --dir data --fake --interval-ms 500
 
 ## Install on the Pi (systemd)
 
