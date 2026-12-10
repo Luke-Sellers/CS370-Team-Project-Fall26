@@ -322,3 +322,17 @@ test-log: $(BUILD)/test_log
 memcheck: memcheck-log
 memcheck-log: $(BUILD)/test_log
 	valgrind --error-exitcode=1 --leak-check=full --trace-children=yes -q ./$(BUILD)/test_log
+
+# Soak-log check (tools/soakcheck.py): start, hourly heartbeats with RSS and
+# counts, an injected fault detected and recovered, an orderly stop.
+#   make soakcheck-log LOG=soak/run.log      (e.g. journalctl -u moldwatch -o cat)
+# Its tests run on generated SYNTHETIC logs plus one real --fake run.
+.PHONY: test-soakcheck soakcheck-log
+
+test: test-soakcheck
+test-soakcheck: $(BUILD)/supervisor $(BUILD)/capture $(BUILD)/store
+	python3 -I tools/test_soakcheck.py $(BUILD)
+
+soakcheck-log:
+	@test -n "$(LOG)" || { echo "usage: make soakcheck-log LOG=<soak log>"; exit 2; }
+	python3 -I tools/soakcheck.py $(LOG)
