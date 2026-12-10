@@ -306,3 +306,19 @@ memcheck-analysis-cli: $(BUILD)/test_analysis_cli $(BUILD)/mwanalyze $(BUILD)/st
 	./$(BUILD)/store --sensor bme280 --dir $$d 2>/dev/null && \
 	valgrind --error-exitcode=1 --leak-check=full -q ./$(BUILD)/mwanalyze --dir $$d > /dev/null; \
 	rc=$$?; rm -rf $$d; exit $$rc
+
+# log_msg: each line reaches stderr in one write, so processes sharing one
+# stderr (the supervisor and its children) never split each other's lines.
+.PHONY: test-log memcheck-log
+
+$(BUILD)/test_log: tests/test_log.c src/capture/log.c src/capture/log.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) -Isrc/capture $(CFLAGS) -o $@ tests/test_log.c src/capture/log.c
+
+test: test-log
+test-log: $(BUILD)/test_log
+	./$(BUILD)/test_log
+
+memcheck: memcheck-log
+memcheck-log: $(BUILD)/test_log
+	valgrind --error-exitcode=1 --leak-check=full --trace-children=yes -q ./$(BUILD)/test_log
